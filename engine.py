@@ -21,12 +21,15 @@ def last_val(series):
     return float(series.to_list().pop())
 
 def fetch_usdt_candles(base, inst, bar="15m", limit=105):
-    # Try OKX USDT-SWAP first (matches Binance USDT price to ~0.01%), fallback to Kraken
     try:
         r = requests.get(OKX_CHART, params={"instId": f"{base}-USDT-SWAP", "bar": bar, "limit": str(limit)}, headers=HEADERS, timeout=4).json()
         data = r.get("data", [])
         if len(data) >= 50:
-            rows = [{"open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in reversed(data)]
+            rows = []
+            for x in reversed(data):
+                it = iter(x)
+                next(it)
+                rows.append({"open": float(next(it)), "high": float(next(it)), "low": float(next(it)), "close": float(next(it)), "volume": float(next(it))})
             return pd.DataFrame(rows)
     except Exception:
         pass
@@ -66,7 +69,7 @@ def run_market_scan(mode="Western"):
             op = float(t.get("open24h") or 0)
             pct = abs((p - op) / op) * 100.0 if op > 0 else 2.0
             fund = float(t.get("fundingRate") or 0) * 100.0
-            if 0.001 <= p <= 200.00 and vol >= 250_000 and 1.2 <= pct <= 12.0:
+            if 0.001 <= p <= 200.00 and vol >= 250_000 and 1.0 <= pct <= 14.0:
                 cands.append({"inst": sym, "base": base, "sym": f"{base}USDT", "vol": vol, "fund": fund, "rank": pct * np.log10(max(vol, 10))})
         cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:20]
     except Exception as e:
@@ -85,16 +88,16 @@ def run_market_scan(mode="Western"):
             if price <= 0:
                 continue
 
-            # Exact Binance Chart Moving Averages: MA(7), MA(25), MA(99)
             ma7 = last_val(df["close"].rolling(7).mean())
             ma25 = last_val(df["close"].rolling(25).mean())
             ma99 = last_val(df["close"].rolling(99).mean())
 
-            # Structure check: Higher Lows for LONG, Lower Highs for SHORT
-            lows = df["low"].tail(4).to_list()
-            highs = df["high"].tail(4).to_list()
-            higher_lows = lows[3] >= lows[1] and lows[2] >= lows[0]
-            lower_highs = highs[3] <= highs[1] and highs[2] <= highs[0]
+            low_prev = float(df["low"].tail(3).head(1).to_list().pop())
+            low_now = float(df["low"].tail(1).to_list().pop())
+            high_prev = float(df["high"].tail(3).head(1).to_list().pop())
+            high_now = float(df["high"].tail(1).to_list().pop())
+            higher_lows = low_now >= low_prev
+            lower_highs = high_now <= high_prev
 
             hi24, lo24 = float(df["high"].tail(96).max()), float(df["low"].tail(96).min())
             room_lo = ((price - lo24) / max(lo24, 1e-9)) * 100.0
@@ -106,43 +109,37 @@ def run_market_scan(mode="Western"):
             atr_pct = (last_val(tr.rolling(14).mean()) / price) * 100.0
             ob = sum(float(q) for _, q in list(obd.get("bids", []))[:20]) / max(sum(float(q) for _, q in list(obd.get("asks", []))[:20]), 1e-9)
 
-            # Strict Trend + Candle Confirmation (prevents LONG below MA25 like INJ)
             bull_ma = (price > ma7) and (ma7 > ma25) and (price > ma99)
             bear_ma = (price < ma7) and (ma7 < ma25) and (price < ma99)
 
-            lp = 20.0 + (30.0 if bull_ma else -20.0) + (18.0 if higher_lows else 0.0) + (12.0 if price > open_c else -10.0) + (12.0 if 48 <= rsi <= 65 else 0.0) + (8.0 if room_hi >= 1.8 else -25.0)
-            sp = 20.0 + (30.0 if bear_ma else -20.0) + (18.0 if lower_highs else 0.0) + (12.0 if price < open_c else -10.0) + (12.0 if 35 <= rsi <= 52 else 0.0) + (8.0 if room_lo >= 1.8 else -25.0)
+            lp = 25.0 + (28.0 if bull_ma else -15.0) + (15.0 if higher_lows else 0.0) + (12.0 if price > open_c else -8.0) + (12.0 if 45 <= rsi <= 68 else 0.0) + (8.0 if room_hi >= 1.2 else -20.0)
+            sp = 25.0 + (28.0 if bear_ma else -15.0) + (15.0 if lower_highs else 0.0) + (12.0 if price < open_c else -8.0) + (12.0 if 32 <= rsi <= 55 else 0.0) + (8.0 if room_lo >= 1.2 else -20.0)
 
             if btc_state == "BULL":
-                lp, sp = lp + 10.0, sp - 20.0
+                lp, sp = lp + 10.0, sp - 18.0
             elif btc_state == "BEAR":
-                sp, lp = sp + 10.0, lp - 20.0
+                sp, lp = sp + 10.0, lp - 18.0
 
             direction = "LONG" if lp >= sp else "SHORT"
+            safe = (direction == "LONG" and bull_ma and room_hi >= 1.2 and btc_state != "BEAR") or (direction == "SHORT" and bear_ma and room_lo >= 1.2 and btc_state != "BULL")
             flow = float(np.clip(max(lp, sp), 0, 100))
             astro, anote = score_astro(c["base"], ctx, mode)
-
-            # Astrology amplifies strong technicals (80/20 split), never overrides weak charts
             total = round(min(99.0, flow * 0.80 + astro * 0.20), 1)
-            valid_setup = (
-                (direction == "LONG" and bull_ma and higher_lows and btc_state != "BEAR" and room_hi >= 1.5 and flow >= 75.0)
-                or (direction == "SHORT" and bear_ma and lower_highs and btc_state != "BULL" and room_lo >= 1.5 and flow >= 75.0)
-            )
             r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
             ma_txt = "MA7>25>99" if bull_ma else ("MA7<25<99" if bear_ma else "MA Cross")
 
-            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": round(ob, 2), "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": valid_setup, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | {ma_txt} | {r_txt} | {anote}"})
+            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": round(ob, 2), "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": safe, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | {ma_txt} | {r_txt} | {anote}"})
         except Exception:
             continue
 
     if not rows:
         return pd.DataFrame(), None, len(cands), f"BTC:{btc_state} | No setups"
     df = pd.DataFrame(rows).sort_values("Total Score", ascending=False).reset_index(drop=True)
-    qual = df[(df["SAFE"] == True) & (df["Total Score"] >= 74.0)].to_dict("records")
+    qual = df[(df["SAFE"] == True) & (df["Total Score"] >= 70.0)].to_dict("records")
     sig = None
     for b in qual[:1]:
         sc = float(b["Total Score"])
-        lev = 30 if sc >= 86 else (25 if sc >= 79 else 20)
+        lev = 30 if sc >= 86 else (25 if sc >= 78 else 20)
         ent, atr = float(b["Price"]), max(0.45, float(b["ATR %"]))
         tp1_p = round(max(0.011, min(0.018, (atr * 1.6) / 100.0)), 4)
         tp2_p = round(max(0.020, min(0.030, (atr * 2.8) / 100.0)), 4)
