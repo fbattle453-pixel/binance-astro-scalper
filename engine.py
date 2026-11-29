@@ -72,15 +72,20 @@ def run_market_scan(mode="Western"):
     for c in cands:
         try:
             df5 = fetch_okx_candles(c["base"], "5m", 105)
-            df15 = fetch_okx_candles(c["base"], "15m", 30)
+            df15 = fetch_okx_candles(c["base"], "15m", 96)
             obd = requests.get(BASE + "/orderbook", params={"symbol": c["inst"]}, timeout=4).json().get("orderBook", {})
-            if len(df5) < 100 or len(df15) < 26:
+            if len(df5) < 100 or len(df15) < 50:
                 continue
 
             price = last_val(df5["close"])
             open5 = last_val(df5["open"])
             if price <= 0:
                 continue
+
+            # 24h High/Low Ceiling & Floor Guard (prevents buying right below 24h High like SUI at 0.6661)
+            hi24, lo24 = float(df15["high"].max()), float(df15["low"].min())
+            room_hi = ((hi24 - price) / max(price, 1e-9)) * 100.0
+            room_lo = ((price - lo24) / max(lo24, 1e-9)) * 100.0
 
             m15_ma25 = last_val(df15["close"].rolling(25).mean())
             m15_bull = price > m15_ma25
@@ -101,8 +106,8 @@ def run_market_scan(mode="Western"):
             bull_5m = (price > ma25) and (ma7 >= ma25) and m15_bull
             bear_5m = (price < ma25) and (ma7 <= ma25) and m15_bear
 
-            lp = 30.0 + (26.0 if bull_5m else -15.0) + (20.0 if (42.0 <= rsi <= 72.0) else (-15.0 if rsi > 78.0 else 0.0)) + (12.0 if price >= vwap else 0.0) + (10.0 if price >= open5 else 0.0)
-            sp = 30.0 + (26.0 if bear_5m else -15.0) + (20.0 if (28.0 <= rsi <= 58.0) else (-15.0 if rsi < 22.0 else 0.0)) + (12.0 if price <= vwap else 0.0) + (10.0 if price <= open5 else 0.0)
+            lp = 25.0 + (25.0 if bull_5m else -15.0) + (20.0 if (42.0 <= rsi <= 70.0) else (-15.0 if rsi > 76.0 else 0.0)) + (10.0 if price >= vwap else 0.0) + (10.0 if price >= open5 else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
+            sp = 25.0 + (25.0 if bear_5m else -15.0) + (20.0 if (30.0 <= rsi <= 58.0) else (-15.0 if rsi < 24.0 else 0.0)) + (10.0 if price <= vwap else 0.0) + (10.0 if price <= open5 else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
 
             if btc_state == "BULL":
                 lp, sp = lp + 8.0, sp - 15.0
@@ -110,15 +115,15 @@ def run_market_scan(mode="Western"):
                 sp, lp = sp + 8.0, lp - 15.0
 
             direction = "LONG" if lp >= sp else "SHORT"
-            safe = (direction == "LONG" and bull_5m and (42.0 <= rsi <= 73.0) and btc_state != "BEAR") or (
-                direction == "SHORT" and bear_5m and (27.0 <= rsi <= 58.0) and btc_state != "BULL"
+            safe = (direction == "LONG" and bull_5m and (42.0 <= rsi <= 71.0) and room_hi >= 0.90 and btc_state != "BEAR") or (
+                direction == "SHORT" and bear_5m and (29.0 <= rsi <= 58.0) and room_lo >= 0.90 and btc_state != "BULL"
             )
             flow = float(np.clip(max(lp, sp), 0, 100))
             astro, anote = score_astro(c["base"], ctx, mode)
             total = round(min(99.0, flow * 0.80 + astro * 0.20), 1)
-            ma_txt = "5m+15m Bull" if bull_5m else ("5m+15m Bear" if bear_5m else "5m Chop")
+            r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
 
-            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": ob, "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": safe, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | {ma_txt} | {anote}"})
+            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": ob, "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": safe, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | {r_txt} | {anote}"})
         except Exception:
             continue
 
