@@ -60,10 +60,11 @@ def run_market_scan(mode="Western"):
             p = float(t.get("last") or 0)
             vol = float(t.get("volumeQuote") or 0)
             op = float(t.get("open24h") or 0)
-            pct = abs((p - op) / op) * 100.0 if op > 0 else 2.0
+            signed_pct = ((p - op) / op) * 100.0 if op > 0 else 0.0
+            pct = abs(signed_pct)
             fund = float(t.get("fundingRate") or 0) * 100.0
             if 0.001 <= p <= 200.00 and vol >= 50_000 and 0.8 <= pct <= 18.0:
-                cands.append({"inst": sym, "base": base, "sym": f"{base}USDT", "vol": vol, "fund": fund, "rank": pct * np.log10(max(vol, 10))})
+                cands.append({"inst": sym, "base": base, "sym": f"{base}USDT", "vol": vol, "signed_pct": signed_pct, "fund": fund, "rank": pct * np.log10(max(vol, 10))})
         cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:20]
     except Exception as e:
         return pd.DataFrame(), None, 0, f"Err: {e}"
@@ -82,7 +83,6 @@ def run_market_scan(mode="Western"):
             if price <= 0:
                 continue
 
-            # 24h High/Low Ceiling & Floor Guard (prevents buying right below 24h High like SUI at 0.6661)
             hi24, lo24 = float(df15["high"].max()), float(df15["low"].min())
             room_hi = ((hi24 - price) / max(price, 1e-9)) * 100.0
             room_lo = ((price - lo24) / max(lo24, 1e-9)) * 100.0
@@ -106,6 +106,10 @@ def run_market_scan(mode="Western"):
             bull_5m = (price > ma25) and (ma7 >= ma25) and m15_bull
             bear_5m = (price < ma25) and (ma7 <= ma25) and m15_bear
 
+            # Daily Direction + Funding Squeeze Protection (prevents shorting +4.8% green coins like OP)
+            daily_bull_ok = c["signed_pct"] > -1.0 and c["fund"] <= 0.03
+            daily_bear_ok = c["signed_pct"] < 1.0 and c["fund"] >= -0.002
+
             lp = 25.0 + (25.0 if bull_5m else -15.0) + (20.0 if (42.0 <= rsi <= 70.0) else (-15.0 if rsi > 76.0 else 0.0)) + (10.0 if price >= vwap else 0.0) + (10.0 if price >= open5 else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
             sp = 25.0 + (25.0 if bear_5m else -15.0) + (20.0 if (30.0 <= rsi <= 58.0) else (-15.0 if rsi < 24.0 else 0.0)) + (10.0 if price <= vwap else 0.0) + (10.0 if price <= open5 else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
 
@@ -115,15 +119,15 @@ def run_market_scan(mode="Western"):
                 sp, lp = sp + 8.0, lp - 15.0
 
             direction = "LONG" if lp >= sp else "SHORT"
-            safe = (direction == "LONG" and bull_5m and (42.0 <= rsi <= 71.0) and room_hi >= 0.90 and btc_state != "BEAR") or (
-                direction == "SHORT" and bear_5m and (29.0 <= rsi <= 58.0) and room_lo >= 0.90 and btc_state != "BULL"
+            safe = (direction == "LONG" and bull_5m and daily_bull_ok and (42.0 <= rsi <= 71.0) and room_hi >= 0.90 and btc_state != "BEAR") or (
+                direction == "SHORT" and bear_5m and daily_bear_ok and (29.0 <= rsi <= 58.0) and room_lo >= 0.90 and btc_state != "BULL"
             )
             flow = float(np.clip(max(lp, sp), 0, 100))
             astro, anote = score_astro(c["base"], ctx, mode)
             total = round(min(99.0, flow * 0.80 + astro * 0.20), 1)
             r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
 
-            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": ob, "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": safe, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | {r_txt} | {anote}"})
+            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": ob, "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": safe, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | 24h:{c['signed_pct']:+.1f}% | {r_txt} | {anote}"})
         except Exception:
             continue
 
@@ -138,7 +142,7 @@ def run_market_scan(mode="Western"):
         ent, atr = float(b["Price"]), max(0.20, float(b["ATR %"]))
         tp1_p = round(max(0.0060, min(0.0085, (atr * 1.8) / 100.0)), 4)
         tp2_p = round(max(0.0110, min(0.0150, (atr * 3.2) / 100.0)), 4)
-        sl_p = round(max(0.0048, min(0.0065, tp1_p * 0.78)), 4)
+        sl_p = round(max(0.0055, min(0.0072, tp1_p * 0.85)), 4)
         sl = ent * (1 - sl_p) if b["Direction"] == "LONG" else ent * (1 + sl_p)
         tp1 = ent * (1 + tp1_p) if b["Direction"] == "LONG" else ent * (1 - tp1_p)
         tp2 = ent * (1 + tp2_p) if b["Direction"] == "LONG" else ent * (1 - tp2_p)
