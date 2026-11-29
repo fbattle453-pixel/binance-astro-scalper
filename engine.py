@@ -64,7 +64,7 @@ def run_market_scan(mode="Western"):
             op = float(t.get("open24h") or 0)
             pct = abs((p - op) / op) * 100.0 if op > 0 else 2.0
             fund = float(t.get("fundingRate") or 0) * 100.0
-            if 0.001 <= p <= 200.00 and vol >= 300_000 and 1.2 <= pct <= 12.0:
+            if 0.001 <= p <= 200.00 and vol >= 50_000 and 0.8 <= pct <= 16.0:
                 cands.append({"inst": sym, "base": base, "sym": f"{base}USDT", "vol": vol, "fund": fund, "rank": pct * np.log10(max(vol, 10))})
         cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:20]
     except Exception as e:
@@ -83,12 +83,10 @@ def run_market_scan(mode="Western"):
             if price <= 0:
                 continue
 
-            # 1-Hour Macro Filter (prevents longing in a 1H/Daily downtrend)
             h1_ma25 = last_val(df1h["close"].rolling(25).mean())
             h1_bull = price > h1_ma25
             h1_bear = price < h1_ma25
 
-            # 15-Minute Indicators
             ma7 = last_val(df15["close"].rolling(7).mean())
             ma25 = last_val(df15["close"].rolling(25).mean())
             ma99 = last_val(df15["close"].rolling(99).mean())
@@ -108,7 +106,6 @@ def run_market_scan(mode="Western"):
             bull_ma = (price > ma7) and (ma7 > ma25) and (price > ma99) and h1_bull
             bear_ma = (price < ma7) and (ma7 < ma25) and (price < ma99) and h1_bear
 
-            # Strict Pullback RSI (44-57 for LONG, 43-56 for SHORT) + >= 3.0% Room
             lp = 20.0 + (30.0 if bull_ma else -20.0) + (22.0 if (44.0 <= rsi <= 57.5) else -15.0) + (15.0 if room_hi >= 3.0 else -25.0) + (8.0 if ob >= 1.15 else 0.0)
             sp = 20.0 + (30.0 if bear_ma else -20.0) + (22.0 if (42.5 <= rsi <= 56.0) else -15.0) + (15.0 if room_lo >= 3.0 else -25.0) + (8.0 if ob <= 0.85 else 0.0)
 
@@ -119,7 +116,7 @@ def run_market_scan(mode="Western"):
 
             direction = "LONG" if lp >= sp else "SHORT"
             safe = (direction == "LONG" and bull_ma and (44.0 <= rsi <= 58.0) and room_hi >= 3.0 and btc_state == "BULL") or (
-                direction == "SHORT" and bear_ma and (42.0 <= rsi <= 56.0) and room_lo >= 3.0 and btc_state == "BEAR"
+                direction == "SHORT" and bear_ma and (42.5 <= rsi <= 56.0) and room_lo >= 3.0 and btc_state == "BEAR"
             )
             flow = float(np.clip(max(lp, sp), 0, 100))
             astro, anote = score_astro(c["base"], ctx, mode)
