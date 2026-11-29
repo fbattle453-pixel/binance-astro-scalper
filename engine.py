@@ -88,7 +88,7 @@ def run_market_scan(mode="Western"):
 
             ma7 = last_val(df5["close"].rolling(7).mean())
             ma25 = last_val(df5["close"].rolling(25).mean())
-            vwap = float((df5["close"].tail(36) * df5["volumeto"].tail(36)).sum() / max(df5["volumeto"].tail(36).sum(), 1e-9))
+            vwap = float((df5["close"].tail(36) * df5["volume"].tail(36)).sum() / max(df5["volume"].tail(36).sum(), 1e-9))
 
             d = df5["close"].diff()
             rsi = 100.0 - (100.0 / (1.0 + last_val(d.clip(lower=0).rolling(14).mean()) / max(last_val((-d.clip(upper=0)).rolling(14).mean()), 1e-9)))
