@@ -82,14 +82,12 @@ def run_market_scan(mode="Western"):
             if price <= 0:
                 continue
 
-            # 15m Trend Guard + 5m Fast Micro-Scalp MAs
             m15_ma25 = last_val(df15["close"].rolling(25).mean())
             m15_bull = price > m15_ma25
             m15_bear = price < m15_ma25
 
             ma7 = last_val(df5["close"].rolling(7).mean())
             ma25 = last_val(df5["close"].rolling(25).mean())
-            ma99 = last_val(df5["close"].rolling(99).mean())
             vwap = float((df5["close"].tail(36) * df5["volumeto"].tail(36)).sum() / max(df5["volumeto"].tail(36).sum(), 1e-9))
 
             d = df5["close"].diff()
@@ -100,12 +98,11 @@ def run_market_scan(mode="Western"):
             raw_ob = sum(float(q) for _, q in list(obd.get("bids", []))[:20]) / max(sum(float(q) for _, q in list(obd.get("asks", []))[:20]), 1e-9)
             ob = round(float(np.clip(raw_ob, 0.2, 5.0)), 2)
 
-            # 5m Trend Alignment + Micro-Pullback Sweet Spot (avoids extreme RSI > 72 spikes)
             bull_5m = (price > ma25) and (ma7 >= ma25) and m15_bull
             bear_5m = (price < ma25) and (ma7 <= ma25) and m15_bear
 
-            lp = 25.0 + (28.0 if bull_5m else -15.0) + (20.0 if (46.0 <= rsi <= 66.0) else (-15.0 if rsi > 74.0 else 0.0)) + (12.0 if price >= vwap else 0.0) + (10.0 if price >= open5 else 0.0)
-            sp = 25.0 + (28.0 if bear_5m else -15.0) + (20.0 if (34.0 <= rsi <= 54.0) else (-15.0 if rsi < 26.0 else 0.0)) + (12.0 if price <= vwap else 0.0) + (10.0 if price <= open5 else 0.0)
+            lp = 30.0 + (26.0 if bull_5m else -15.0) + (20.0 if (42.0 <= rsi <= 72.0) else (-15.0 if rsi > 78.0 else 0.0)) + (12.0 if price >= vwap else 0.0) + (10.0 if price >= open5 else 0.0)
+            sp = 30.0 + (26.0 if bear_5m else -15.0) + (20.0 if (28.0 <= rsi <= 58.0) else (-15.0 if rsi < 22.0 else 0.0)) + (12.0 if price <= vwap else 0.0) + (10.0 if price <= open5 else 0.0)
 
             if btc_state == "BULL":
                 lp, sp = lp + 8.0, sp - 15.0
@@ -113,8 +110,8 @@ def run_market_scan(mode="Western"):
                 sp, lp = sp + 8.0, lp - 15.0
 
             direction = "LONG" if lp >= sp else "SHORT"
-            safe = (direction == "LONG" and bull_5m and (44.0 <= rsi <= 68.0) and btc_state != "BEAR") or (
-                direction == "SHORT" and bear_5m and (32.0 <= rsi <= 56.0) and btc_state != "BULL"
+            safe = (direction == "LONG" and bull_5m and (42.0 <= rsi <= 73.0) and btc_state != "BEAR") or (
+                direction == "SHORT" and bear_5m and (27.0 <= rsi <= 58.0) and btc_state != "BULL"
             )
             flow = float(np.clip(max(lp, sp), 0, 100))
             astro, anote = score_astro(c["base"], ctx, mode)
@@ -128,13 +125,12 @@ def run_market_scan(mode="Western"):
     if not rows:
         return pd.DataFrame(), None, len(cands), f"BTC:{btc_state} | No setups"
     df = pd.DataFrame(rows).sort_values("Total Score", ascending=False).reset_index(drop=True)
-    qual = df[(df["SAFE"] == True) & (df["Total Score"] >= 70.0)].to_dict("records")
+    qual = df[(df["SAFE"] == True) & (df["Total Score"] >= 64.0)].to_dict("records")
     sig = None
     for b in qual[:1]:
         sc = float(b["Total Score"])
-        lev = 30 if sc >= 84 else (25 if sc >= 76 else 20)
+        lev = 30 if sc >= 84 else (25 if sc >= 75 else 20)
         ent, atr = float(b["Price"]), max(0.20, float(b["ATR %"]))
-        # Fast repeatable scalp targets: TP1 ~0.60%-0.85%, TP2 ~1.10%-1.50%, tight SL ~0.48%-0.65%
         tp1_p = round(max(0.0060, min(0.0085, (atr * 1.8) / 100.0)), 4)
         tp2_p = round(max(0.0110, min(0.0150, (atr * 3.2) / 100.0)), 4)
         sl_p = round(max(0.0048, min(0.0065, tp1_p * 0.78)), 4)
