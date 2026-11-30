@@ -100,11 +100,10 @@ def run_market_scan(mode="Western"):
             tr = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
             atr_pct = (last_val(tr.rolling(14).mean()) / price) * 100.0
 
-            # Live movement & volume pulse check (blocks flat/stagnant coins like WLD)
             recent_vol = float(df5["volume"].tail(3).mean())
             avg_vol = float(df5["volume"].tail(30).mean())
             vol_pulse = recent_vol / max(avg_vol, 1e-9)
-            is_moving = (atr_pct >= 0.35) and (vol_pulse >= 0.85)
+            is_moving = (atr_pct >= 0.24) and (vol_pulse >= 0.70)
 
             raw_ob = sum(float(q) for _, q in list(obd.get("bids", []))[:20]) / max(sum(float(q) for _, q in list(obd.get("asks", []))[:20]), 1e-9)
             ob = round(float(np.clip(raw_ob, 0.2, 5.0)), 2)
@@ -115,7 +114,7 @@ def run_market_scan(mode="Western"):
             daily_bull_ok = c["signed_pct"] > -6.0 and c["fund"] <= 0.05
             daily_bear_ok = c["signed_pct"] < 6.0 and c["fund"] >= -0.01
 
-            mov_bonus = 10.0 if (atr_pct >= 0.45 and vol_pulse >= 1.15) else (0.0 if is_moving else -25.0)
+            mov_bonus = 10.0 if (atr_pct >= 0.32 and vol_pulse >= 1.00) else (0.0 if is_moving else -25.0)
             lp = 25.0 + mov_bonus + (25.0 if bull_5m else -15.0) + (20.0 if (42.0 <= rsi <= 70.0) else (-15.0 if rsi > 76.0 else 0.0)) + (10.0 if price >= vwap else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
             sp = 25.0 + mov_bonus + (25.0 if bear_5m else -15.0) + (20.0 if (30.0 <= rsi <= 58.0) else (-15.0 if rsi < 24.0 else 0.0)) + (10.0 if price <= vwap else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
 
@@ -145,10 +144,10 @@ def run_market_scan(mode="Western"):
     for b in qual[:1]:
         sc = float(b["Total Score"])
         lev = 30 if sc >= 84 else (25 if sc >= 75 else 20)
-        ent, atr = float(b["Price"]), max(0.35, float(b["ATR %"]))
-        tp1_p = round(max(0.0065, min(0.0095, (atr * 1.6) / 100.0)), 4)
-        tp2_p = round(max(0.0120, min(0.0180, (atr * 3.0) / 100.0)), 4)
-        sl_p = round(max(0.0055, min(0.0075, tp1_p * 0.82)), 4)
+        ent, atr = float(b["Price"]), max(0.24, float(b["ATR %"]))
+        tp1_p = round(max(0.0060, min(0.0095, (atr * 1.8) / 100.0)), 4)
+        tp2_p = round(max(0.0115, min(0.0180, (atr * 3.2) / 100.0)), 4)
+        sl_p = round(max(0.0052, min(0.0075, tp1_p * 0.82)), 4)
         sl = ent * (1 - sl_p) if b["Direction"] == "LONG" else ent * (1 + sl_p)
         tp1 = ent * (1 + tp1_p) if b["Direction"] == "LONG" else ent * (1 - tp1_p)
         tp2 = ent * (1 + tp2_p) if b["Direction"] == "LONG" else ent * (1 - tp2_p)
