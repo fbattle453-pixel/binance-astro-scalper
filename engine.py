@@ -29,7 +29,6 @@ def fetch_okx_candles(base, bar="5m", limit=210):
     return pd.DataFrame(rows)
 
 def fetch_microstructure(base):
-    # Condition 1 (Spread), Condition 5 (Top-10 OBI), Condition 4 (CVD Delta), Condition 6 (OI + Funding)
     try:
         bk = requests.get(f"{OKX_API}/market/books", params={"instId": f"{base}-USDT-SWAP", "sz": "10"}, headers=HEADERS, timeout=4).json()
         book = list(bk.get("data", [])).pop()
@@ -142,7 +141,10 @@ def run_market_scan(mode="Western"):
 
             direction = "LONG" if long_hits >= short_hits else "SHORT"
             hits = long_hits if direction == "LONG" else short_hits
-            all_6_pass = (long_hits == 6) if direction == "LONG" else (short_hits == 6)
+            trend_ok = c2_long if direction == "LONG" else c2_short
+
+            # Qualify when at least 5/6 rules pass AND core Regime (#1) + 15m Trend (#2) hold
+            qual_5_of_6 = (hits >= 5) and c1_regime and trend_ok
 
             tech_score = round((hits / 6.0) * 100.0, 1)
             astro, anote = score_astro(c["base"], ctx, mode)
@@ -153,7 +155,7 @@ def run_market_scan(mode="Western"):
                 "Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2),
                 "Direction": direction, "5m RSI": round(atr_ratio * 100.0, 2), "OB Ratio": round(obi, 2),
                 "Funding %": round(fund * 100.0, 4), "Flow Score": tech_score, "Astro Score": round(astro, 1),
-                "Total Score": total, "SAFE": (all_6_pass and no_voc), "ATR %": atr_ratio * 100.0,
+                "Total Score": total, "SAFE": (qual_5_of_6 and no_voc), "ATR %": atr_ratio * 100.0,
                 "Astro Note": f"Rules:{hits}/6 | OBI:{obi:.2f} | CVD:{cvd_now:+.0f} | {anote}"
             })
         except Exception:
@@ -166,7 +168,7 @@ def run_market_scan(mode="Western"):
     sig = None
     for b in qual[:1]:
         sc = float(b["Total Score"])
-        lev = 30 if sc >= 92 else (25 if sc >= 85 else 20)
+        lev = 30 if sc >= 92 else (25 if sc >= 82 else 20)
         ent, atr = float(b["Price"]), max(0.25, float(b["ATR %"]))
         tp1_p = round(max(0.0060, min(0.0095, (atr * 1.8) / 100.0)), 4)
         tp2_p = round(max(0.0115, min(0.0180, (atr * 3.2) / 100.0)), 4)
@@ -178,4 +180,4 @@ def run_market_scan(mode="Western"):
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
         sig = dict(symbol=b["Symbol"], direction=b["Direction"], score=sc, leverage=lev, entry=ent, tp1=tp1, tp2=tp2, sl=sl, sl_pct=round(sl_p * 100, 2), close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"), hold_mins=20, astro_note=b["Astro Note"], ob_ratio=b["OB Ratio"], rsi=b["5m RSI"])
     voc_tag = " | VoC Moon Pause" if ctx["voc"] else ""
-    return df, sig, len(cands), f"7-Rule Orthogonal Engine{voc_tag} ({len(rows)} scored)"
+    return df, sig, len(cands), f"7-Rule Engine (5/6 Mode){voc_tag} ({len(rows)} scored)"
