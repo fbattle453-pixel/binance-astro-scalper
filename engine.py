@@ -79,7 +79,6 @@ def run_market_scan(mode="Western"):
                 continue
 
             price = last_val(df5["close"])
-            open5 = last_val(df5["open"])
             if price <= 0:
                 continue
 
@@ -87,9 +86,10 @@ def run_market_scan(mode="Western"):
             room_hi = ((hi24 - price) / max(price, 1e-9)) * 100.0
             room_lo = ((price - lo24) / max(lo24, 1e-9)) * 100.0
 
+            m15_ma7 = last_val(df15["close"].rolling(7).mean())
             m15_ma25 = last_val(df15["close"].rolling(25).mean())
-            m15_bull = price > m15_ma25
-            m15_bear = price < m15_ma25
+            m15_bull = (price > m15_ma25) and (m15_ma7 >= m15_ma25)
+            m15_bear = (price < m15_ma25) and (m15_ma7 <= m15_ma25)
 
             ma7 = last_val(df5["close"].rolling(7).mean())
             ma25 = last_val(df5["close"].rolling(25).mean())
@@ -111,12 +111,14 @@ def run_market_scan(mode="Western"):
             bull_5m = (price > ma25) and (ma7 >= ma25) and m15_bull
             bear_5m = (price < ma25) and (ma7 <= ma25) and m15_bear
 
-            daily_bull_ok = c["signed_pct"] > -6.0 and c["fund"] <= 0.05
-            daily_bear_ok = c["signed_pct"] < 6.0 and c["fund"] >= -0.01
+            # Prevent shorting strong green coins (> +2.5% like ATOM +3.98%) or longing strong red coins (< -2.5%)
+            daily_bull_ok = c["signed_pct"] > -2.5 and c["fund"] <= 0.04
+            daily_bear_ok = c["signed_pct"] < 2.5 and c["fund"] >= -0.005
 
+            # Sweet-spot pullback RSI only (44-65 LONG, 38-56 SHORT) so oversold RSI 32 bounces are blocked
             mov_bonus = 10.0 if (atr_pct >= 0.32 and vol_pulse >= 1.00) else (0.0 if is_moving else -25.0)
-            lp = 25.0 + mov_bonus + (25.0 if bull_5m else -15.0) + (20.0 if (42.0 <= rsi <= 70.0) else (-15.0 if rsi > 76.0 else 0.0)) + (10.0 if price >= vwap else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
-            sp = 25.0 + mov_bonus + (25.0 if bear_5m else -15.0) + (20.0 if (30.0 <= rsi <= 58.0) else (-15.0 if rsi < 24.0 else 0.0)) + (10.0 if price <= vwap else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
+            lp = 25.0 + mov_bonus + (25.0 if bull_5m else -15.0) + (20.0 if (44.0 <= rsi <= 65.0) else -20.0) + (10.0 if price >= vwap else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
+            sp = 25.0 + mov_bonus + (25.0 if bear_5m else -15.0) + (20.0 if (38.0 <= rsi <= 56.0) else -20.0) + (10.0 if price <= vwap else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
 
             if btc_state == "BULL":
                 lp, sp = lp + 8.0, sp - 15.0
@@ -124,8 +126,8 @@ def run_market_scan(mode="Western"):
                 sp, lp = sp + 8.0, lp - 15.0
 
             direction = "LONG" if lp >= sp else "SHORT"
-            safe = (direction == "LONG" and is_moving and bull_5m and daily_bull_ok and (42.0 <= rsi <= 71.0) and room_hi >= 0.90 and btc_state != "BEAR") or (
-                direction == "SHORT" and is_moving and bear_5m and daily_bear_ok and (29.0 <= rsi <= 58.0) and room_lo >= 0.90 and btc_state != "BULL"
+            safe = (direction == "LONG" and is_moving and bull_5m and daily_bull_ok and (44.0 <= rsi <= 65.0) and room_hi >= 0.90 and btc_state != "BEAR") or (
+                direction == "SHORT" and is_moving and bear_5m and daily_bear_ok and (38.0 <= rsi <= 56.0) and room_lo >= 0.90 and btc_state != "BULL"
             )
             flow = float(np.clip(max(lp, sp), 0, 100))
             astro, anote = score_astro(c["base"], ctx, mode)
