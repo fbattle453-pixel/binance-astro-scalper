@@ -1,6 +1,5 @@
 import requests, pandas as pd, numpy as np, pytz
 from datetime import datetime, timedelta
-from astro_core import get_astro, score_astro
 
 PROTO = "https" + chr(58) + chr(47) + chr(47)
 HOST = chr(46).join(["futures", "kraken", "com"])
@@ -65,8 +64,7 @@ def fetch_microstructure(base):
     except Exception:
         return 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0
 
-def run_market_scan(mode="Western"):
-    ctx = get_astro(mode)
+def run_market_scan(mode="Pure Technical"):
     try:
         r = requests.get(BASE + "/tickers", headers=HEADERS, timeout=8)
         if r.status_code != 200:
@@ -107,33 +105,33 @@ def run_market_scan(mode="Western"):
             if best_bid <= 0 or best_ask <= 0:
                 continue
 
-            # Condition 1: Volatility & Spread Gate
+            # Rule 1: Volatility & Spread Gate
             tr = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
             atr_ratio = last_val(tr.rolling(14).mean()) / price
             spread_ratio = (best_ask - best_bid) / price
             c1_regime = (atr_ratio > 0.0025) and (spread_ratio < 0.0002)
 
-            # Condition 2: 15m Institutional Trend Alignment (EMA 50 & EMA 200)
+            # Rule 2: 15m Institutional Trend Alignment (EMA 50 & EMA 200)
             close_15m = last_val(df15["close"])
             ema50_15m = last_val(df15["close"].ewm(span=50).mean())
             ema200_15m = last_val(df15["close"].ewm(span=200).mean())
             c2_long = (close_15m > ema200_15m) and (ema50_15m > ema200_15m)
             c2_short = (close_15m < ema200_15m) and (ema50_15m < ema200_15m)
 
-            # Condition 3: Session VWAP Pullback Location
+            # Rule 3: Session VWAP Pullback Location
             vwap = float((df5["close"].tail(48) * df5["volume"].tail(48)).sum() / max(df5["volume"].tail(48).sum(), 1e-9))
             c3_long = (low_5m <= vwap * 1.001) and (price > vwap)
             c3_short = (high_5m >= vwap * 0.999) and (price < vwap)
 
-            # Condition 4: Net CVD Aggression Delta
+            # Rule 4: Net CVD Aggression Delta
             c4_long = (cvd_now > 0) and (cvd_now > cvd_sma5)
             c4_short = (cvd_now < 0) and (cvd_now < cvd_sma5)
 
-            # Condition 5: Top-10 Resting Liquidity OBI
+            # Rule 5: Top-10 Resting Liquidity OBI
             c5_long = obi >= 1.80
             c5_short = obi <= 0.55
 
-            # Condition 6: Derivatives Fuel (OI Expansion + Neutral Funding)
+            # Rule 6: Derivatives Fuel (OI Expansion + Neutral Funding)
             c6_fuel = (oi_now >= oi_15m * 1.001) and (abs(fund) < 0.0005)
 
             long_hits = sum([c1_regime, c2_long, c3_long, c4_long, c5_long, c6_fuel])
@@ -143,20 +141,24 @@ def run_market_scan(mode="Western"):
             hits = long_hits if direction == "LONG" else short_hits
             trend_ok = c2_long if direction == "LONG" else c2_short
 
-            # Qualify when at least 5/6 rules pass AND core Regime (#1) + 15m Trend (#2) hold
+            # Qualify when at least 5/6 pure technical rules pass AND core Regime (#1) + 15m Trend (#2) hold
             qual_5_of_6 = (hits >= 5) and c1_regime and trend_ok
 
             tech_score = round((hits / 6.0) * 100.0, 1)
-            astro, anote = score_astro(c["base"], ctx, mode)
-            total = round(min(99.0, tech_score * 0.85 + astro * 0.15), 1)
-            no_voc = not ctx["voc"]
+            passed_tags = []
+            if c1_regime: passed_tags.append("Vol/Sprd")
+            if trend_ok: passed_tags.append("15mEMA")
+            if (c3_long if direction == "LONG" else c3_short): passed_tags.append("VWAP")
+            if (c4_long if direction == "LONG" else c4_short): passed_tags.append("CVD")
+            if (c5_long if direction == "LONG" else c5_short): passed_tags.append("OBI")
+            if c6_fuel: passed_tags.append("OI+Fund")
 
             rows.append({
                 "Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2),
                 "Direction": direction, "5m RSI": round(atr_ratio * 100.0, 2), "OB Ratio": round(obi, 2),
-                "Funding %": round(fund * 100.0, 4), "Flow Score": tech_score, "Astro Score": round(astro, 1),
-                "Total Score": total, "SAFE": (qual_5_of_6 and no_voc), "ATR %": atr_ratio * 100.0,
-                "Astro Note": f"Rules:{hits}/6 | OBI:{obi:.2f} | CVD:{cvd_now:+.0f} | {anote}"
+                "Funding %": round(fund * 100.0, 4), "Flow Score": tech_score, "Astro Score": 0.0,
+                "Total Score": tech_score, "SAFE": qual_5_of_6, "ATR %": atr_ratio * 100.0,
+                "Astro Note": f"Rules:{hits}/6 [{'+'.join(passed_tags)}] | OBI:{obi:.2f} | CVD:{cvd_now:+.0f}"
             })
         except Exception:
             continue
@@ -168,7 +170,7 @@ def run_market_scan(mode="Western"):
     sig = None
     for b in qual[:1]:
         sc = float(b["Total Score"])
-        lev = 30 if sc >= 92 else (25 if sc >= 82 else 20)
+        lev = 30 if sc >= 99.0 else 25
         ent, atr = float(b["Price"]), max(0.25, float(b["ATR %"]))
         tp1_p = round(max(0.0060, min(0.0095, (atr * 1.8) / 100.0)), 4)
         tp2_p = round(max(0.0115, min(0.0180, (atr * 3.2) / 100.0)), 4)
@@ -179,5 +181,4 @@ def run_market_scan(mode="Western"):
         c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
         sig = dict(symbol=b["Symbol"], direction=b["Direction"], score=sc, leverage=lev, entry=ent, tp1=tp1, tp2=tp2, sl=sl, sl_pct=round(sl_p * 100, 2), close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"), hold_mins=20, astro_note=b["Astro Note"], ob_ratio=b["OB Ratio"], rsi=b["5m RSI"])
-    voc_tag = " | VoC Moon Pause" if ctx["voc"] else ""
-    return df, sig, len(cands), f"7-Rule Engine (5/6 Mode){voc_tag} ({len(rows)} scored)"
+    return df, sig, len(cands), f"Pure 6-Rule Technical Engine (5/6 Mode | {len(rows)} scored)"
