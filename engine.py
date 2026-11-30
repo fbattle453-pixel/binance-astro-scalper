@@ -100,18 +100,24 @@ def run_market_scan(mode="Western"):
             tr = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
             atr_pct = (last_val(tr.rolling(14).mean()) / price) * 100.0
 
+            # Live movement & volume pulse check (blocks flat/stagnant coins like WLD)
+            recent_vol = float(df5["volume"].tail(3).mean())
+            avg_vol = float(df5["volume"].tail(30).mean())
+            vol_pulse = recent_vol / max(avg_vol, 1e-9)
+            is_moving = (atr_pct >= 0.35) and (vol_pulse >= 0.85)
+
             raw_ob = sum(float(q) for _, q in list(obd.get("bids", []))[:20]) / max(sum(float(q) for _, q in list(obd.get("asks", []))[:20]), 1e-9)
             ob = round(float(np.clip(raw_ob, 0.2, 5.0)), 2)
 
             bull_5m = (price > ma25) and (ma7 >= ma25) and m15_bull
             bear_5m = (price < ma25) and (ma7 <= ma25) and m15_bear
 
-            # Relaxed 24h guard: only block extreme >6% pumps/dumps or heavy negative funding squeezes
             daily_bull_ok = c["signed_pct"] > -6.0 and c["fund"] <= 0.05
             daily_bear_ok = c["signed_pct"] < 6.0 and c["fund"] >= -0.01
 
-            lp = 25.0 + (25.0 if bull_5m else -15.0) + (20.0 if (42.0 <= rsi <= 70.0) else (-15.0 if rsi > 76.0 else 0.0)) + (10.0 if price >= vwap else 0.0) + (10.0 if price >= open5 else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
-            sp = 25.0 + (25.0 if bear_5m else -15.0) + (20.0 if (30.0 <= rsi <= 58.0) else (-15.0 if rsi < 24.0 else 0.0)) + (10.0 if price <= vwap else 0.0) + (10.0 if price <= open5 else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
+            mov_bonus = 10.0 if (atr_pct >= 0.45 and vol_pulse >= 1.15) else (0.0 if is_moving else -25.0)
+            lp = 25.0 + mov_bonus + (25.0 if bull_5m else -15.0) + (20.0 if (42.0 <= rsi <= 70.0) else (-15.0 if rsi > 76.0 else 0.0)) + (10.0 if price >= vwap else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
+            sp = 25.0 + mov_bonus + (25.0 if bear_5m else -15.0) + (20.0 if (30.0 <= rsi <= 58.0) else (-15.0 if rsi < 24.0 else 0.0)) + (10.0 if price <= vwap else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
 
             if btc_state == "BULL":
                 lp, sp = lp + 8.0, sp - 15.0
@@ -119,15 +125,15 @@ def run_market_scan(mode="Western"):
                 sp, lp = sp + 8.0, lp - 15.0
 
             direction = "LONG" if lp >= sp else "SHORT"
-            safe = (direction == "LONG" and bull_5m and daily_bull_ok and (42.0 <= rsi <= 71.0) and room_hi >= 0.90 and btc_state != "BEAR") or (
-                direction == "SHORT" and bear_5m and daily_bear_ok and (29.0 <= rsi <= 58.0) and room_lo >= 0.90 and btc_state != "BULL"
+            safe = (direction == "LONG" and is_moving and bull_5m and daily_bull_ok and (42.0 <= rsi <= 71.0) and room_hi >= 0.90 and btc_state != "BEAR") or (
+                direction == "SHORT" and is_moving and bear_5m and daily_bear_ok and (29.0 <= rsi <= 58.0) and room_lo >= 0.90 and btc_state != "BULL"
             )
             flow = float(np.clip(max(lp, sp), 0, 100))
             astro, anote = score_astro(c["base"], ctx, mode)
             total = round(min(99.0, flow * 0.80 + astro * 0.20), 1)
             r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
 
-            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": ob, "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": safe, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | 24h:{c['signed_pct']:+.1f}% | {r_txt} | {anote}"})
+            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": ob, "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": safe, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | ATR:{atr_pct:.2f}% | Vol:{vol_pulse:.1f}x | {r_txt} | {anote}"})
         except Exception:
             continue
 
@@ -139,14 +145,14 @@ def run_market_scan(mode="Western"):
     for b in qual[:1]:
         sc = float(b["Total Score"])
         lev = 30 if sc >= 84 else (25 if sc >= 75 else 20)
-        ent, atr = float(b["Price"]), max(0.20, float(b["ATR %"]))
-        tp1_p = round(max(0.0060, min(0.0085, (atr * 1.8) / 100.0)), 4)
-        tp2_p = round(max(0.0110, min(0.0150, (atr * 3.2) / 100.0)), 4)
-        sl_p = round(max(0.0055, min(0.0072, tp1_p * 0.85)), 4)
+        ent, atr = float(b["Price"]), max(0.35, float(b["ATR %"]))
+        tp1_p = round(max(0.0065, min(0.0095, (atr * 1.6) / 100.0)), 4)
+        tp2_p = round(max(0.0120, min(0.0180, (atr * 3.0) / 100.0)), 4)
+        sl_p = round(max(0.0055, min(0.0075, tp1_p * 0.82)), 4)
         sl = ent * (1 - sl_p) if b["Direction"] == "LONG" else ent * (1 + sl_p)
         tp1 = ent * (1 + tp1_p) if b["Direction"] == "LONG" else ent * (1 - tp1_p)
         tp2 = ent * (1 + tp2_p) if b["Direction"] == "LONG" else ent * (1 - tp2_p)
         c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
         sig = dict(symbol=b["Symbol"], direction=b["Direction"], score=sc, leverage=lev, entry=ent, tp1=tp1, tp2=tp2, sl=sl, sl_pct=round(sl_p * 100, 2), close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"), hold_mins=20, astro_note=b["Astro Note"], ob_ratio=b["OB Ratio"], rsi=b["5m RSI"])
-    return df, sig, len(cands), f"BTC:{btc_state} | 5m Micro-Scalp ({len(rows)} scored)"
+    return df, sig, len(cands), f"BTC:{btc_state} | Active Movers ({len(rows)} scored)"
