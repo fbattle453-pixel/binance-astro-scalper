@@ -141,8 +141,9 @@ def run_market_scan(mode="Pure Technical"):
             hits = long_hits if direction == "LONG" else short_hits
             trend_ok = c2_long if direction == "LONG" else c2_short
 
-            # Qualify when at least 5/6 pure technical rules pass AND core Regime (#1) + 15m Trend (#2) hold
-            qual_5_of_6 = (hits >= 5) and c1_regime and trend_ok
+            # Anti-Wall Guard: never SHORT into a buy wall (OBI > 1.05) or LONG into a sell wall (OBI < 0.95)
+            no_opposing_wall = (obi >= 0.95) if direction == "LONG" else (obi <= 1.05)
+            qual_5_of_6 = (hits >= 5) and c1_regime and trend_ok and no_opposing_wall
 
             tech_score = round((hits / 6.0) * 100.0, 1)
             passed_tags = []
@@ -181,4 +182,4 @@ def run_market_scan(mode="Pure Technical"):
         c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
         sig = dict(symbol=b["Symbol"], direction=b["Direction"], score=sc, leverage=lev, entry=ent, tp1=tp1, tp2=tp2, sl=sl, sl_pct=round(sl_p * 100, 2), close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"), hold_mins=20, astro_note=b["Astro Note"], ob_ratio=b["OB Ratio"], rsi=b["5m RSI"])
-    return df, sig, len(cands), f"Pure 6-Rule Technical Engine (5/6 Mode | {len(rows)} scored)"
+    return df, sig, len(cands), f"Pure 6-Rule Technical Engine (5/6 + Anti-Wall | {len(rows)} scored)"
