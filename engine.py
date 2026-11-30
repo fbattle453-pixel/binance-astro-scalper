@@ -106,9 +106,9 @@ def run_market_scan(mode="Western"):
             bull_5m = (price > ma25) and (ma7 >= ma25) and m15_bull
             bear_5m = (price < ma25) and (ma7 <= ma25) and m15_bear
 
-            # Daily Direction + Funding Squeeze Protection (prevents shorting +4.8% green coins like OP)
-            daily_bull_ok = c["signed_pct"] > -1.0 and c["fund"] <= 0.03
-            daily_bear_ok = c["signed_pct"] < 1.0 and c["fund"] >= -0.002
+            # Relaxed 24h guard: only block extreme >6% pumps/dumps or heavy negative funding squeezes
+            daily_bull_ok = c["signed_pct"] > -6.0 and c["fund"] <= 0.05
+            daily_bear_ok = c["signed_pct"] < 6.0 and c["fund"] >= -0.01
 
             lp = 25.0 + (25.0 if bull_5m else -15.0) + (20.0 if (42.0 <= rsi <= 70.0) else (-15.0 if rsi > 76.0 else 0.0)) + (10.0 if price >= vwap else 0.0) + (10.0 if price >= open5 else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
             sp = 25.0 + (25.0 if bear_5m else -15.0) + (20.0 if (30.0 <= rsi <= 58.0) else (-15.0 if rsi < 24.0 else 0.0)) + (10.0 if price <= vwap else 0.0) + (10.0 if price <= open5 else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
