@@ -143,7 +143,7 @@ def run_market_scan(mode="Pure Technical"):
 
             # Anti-Wall Guard: never SHORT into a buy wall (OBI > 1.05) or LONG into a sell wall (OBI < 0.95)
             no_opposing_wall = (obi >= 0.95) if direction == "LONG" else (obi <= 1.05)
-            qual_5_of_6 = (hits >= 5) and c1_regime and trend_ok and no_opposing_wall
+            qual_5_of_6 = (hits >= 5) and c1_regime and no_opposing_wall
 
             tech_score = round((hits / 6.0) * 100.0, 1)
             passed_tags = []
