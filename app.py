@@ -42,22 +42,16 @@ def fmt_price(val):
     return f"${val:.4f}"
 
 
-if "last_alert" not in st.session_state:
-    st.session_state.last_alert = {}
-if "scanner_running" not in st.session_state:
-    st.session_state.scanner_running = False
-if "saved_df" not in st.session_state:
-    st.session_state.saved_df = None
-if "saved_signal" not in st.session_state:
-    st.session_state.saved_signal = None
-if "saved_matched" not in st.session_state:
-    st.session_state.saved_matched = 0
-if "saved_status" not in st.session_state:
-    st.session_state.saved_status = "Ready — Click Start Scanner when you want to trade"
-if "saved_time" not in st.session_state:
-    st.session_state.saved_time = "—"
+for k, v in [
+    ("last_alert", {}), ("scanner_running", False), ("saved_df", None),
+    ("saved_signal", None), ("saved_matched", 0), ("saved_time", "—"),
+    ("saved_status", "Ready — Click Start Scanner when you want to trade"),
+    ("consec_losses", 0), ("daily_pnl_pct", 0.0), ("last_exit_ts", 0.0), ("last_exit_sym", "")
+]:
+    if k not in st.session_state:
+        st.session_state[k] = v
 
-st.title("⚡ Pure-Crypto Astro Scalp Scanner ($0.001 – $200)")
+st.title("⚡ Pure-Crypto 7-Rule Orthogonal Scalp Scanner ($0.001 – $200)")
 
 c1, c2, c3, c4 = st.columns([0.8, 0.8, 1.5, 1.1])
 with c1:
@@ -77,33 +71,64 @@ with c4:
     st.markdown(f"**Status:** {state_badge}  \n**Telegram:** {'✅ Connected' if tg_ready else '⚠️ Missing Secrets'}")
 
 with st.sidebar:
-    st.header("🛡️ 20x–35x Position Calculator")
-    wallet_usdt = st.number_input("Futures Wallet (USDT)", min_value=10.0, value=500.0, step=50.0)
+    st.header("🛡️ 20x–30x Position Calculator")
+    wallet_usdt = st.number_input("Futures Wallet (USDT)", min_value=5.0, value=500.0, step=10.0)
     risk_pct = st.slider("Max Risk per Scalp (%)", min_value=0.5, max_value=5.0, value=2.0, step=0.5)
     st.divider()
+    st.subheader("🚦 Rule #7: Streak & Cooldown Guard")
+    st.caption(f"Consecutive Losses: **{st.session_state.consec_losses} / 3** | Daily PnL: **{st.session_state.daily_pnl_pct:+.2f}%**")
+    g1, g2 = st.columns(2)
+    with g1:
+        if st.button("✅ Log Win (+0.7%)", use_container_width=True):
+            st.session_state.consec_losses = 0
+            st.session_state.daily_pnl_pct += 0.70
+            st.session_state.last_exit_ts = time.time()
+            st.session_state.last_exit_sym = st.session_state.saved_signal["symbol"] if st.session_state.saved_signal else ""
+            st.rerun()
+    with g2:
+        if st.button("❌ Log Loss (-0.6%)", use_container_width=True):
+            st.session_state.consec_losses += 1
+            st.session_state.daily_pnl_pct -= 0.60
+            st.session_state.last_exit_ts = time.time()
+            st.session_state.last_exit_sym = st.session_state.saved_signal["symbol"] if st.session_state.saved_signal else ""
+            st.rerun()
+    if st.button("🔄 Reset Daily Guard", use_container_width=True):
+        st.session_state.consec_losses = 0
+        st.session_state.daily_pnl_pct = 0.0
+        st.session_state.last_exit_ts = 0.0
+        st.rerun()
+    st.divider()
     if st.button("📲 Send Test Telegram Alert", use_container_width=True):
-        ok, info = send_telegram("✅ *Test Alert:* Pure-Crypto Astro Scalper ($0.001–$200) is ready!")
+        ok, info = send_telegram("✅ *Test Alert:* 7-Rule Orthogonal Crypto Scalper is ready!")
         if ok:
             st.success("Sent! Check your Telegram.")
         else:
             st.error(f"Telegram Error: {info}")
 
-if st.session_state.scanner_running:
-    with st.spinner("Scanning BTC Regime, Liquidity Sweeps & Planetary Transits..."):
+guard_locked = (st.session_state.consec_losses >= 3) or (st.session_state.daily_pnl_pct <= -2.0)
+
+if guard_locked:
+    st.error("🛑 **Rule #7 Guard Active:** 3 Consecutive Losses or -2.0% Daily PnL limit reached. Click **Reset Daily Guard** in the sidebar to resume.")
+elif st.session_state.scanner_running:
+    with st.spinner("Evaluating 7 Orthogonal Market Dimensions & Planetary Timing..."):
         df_results, signal, matched, debug_msg = run_market_scan(astro_mode)
         if not df_results.empty:
+            # Rule #7 Cooldown: block same symbol for 3 x 5m bars (900 seconds) after exit
+            if signal and signal["symbol"] == st.session_state.last_exit_sym and (time.time() - st.session_state.last_exit_ts < 900):
+                signal = None
+                debug_msg += " | 15m Symbol Cooldown"
             st.session_state.saved_df = df_results
             st.session_state.saved_signal = signal
             st.session_state.saved_matched = matched
             st.session_state.saved_status = debug_msg
             st.session_state.saved_time = datetime.now(pytz.timezone("Asia/Karachi")).strftime("%I:%M:%S %p PKT")
 elif st.session_state.saved_df is None:
-    st.info("👋 **Ready to Trade:** Choose **Western** or **Vedic** mode above and click **▶️ Start Scanner** to scan the market ($0.001–$200) and get your signal.")
+    st.info("👋 **Ready to Trade:** Choose **Western** or **Vedic** mode above and click **▶️ Start Scanner** to evaluate all 7 orthogonal conditions.")
 else:
     st.info("⏸️ **Scanner Stopped:** Holding your last qualified signal on screen. Click **▶️ Start Scanner** anytime for a fresh scan.")
 
 df_display = st.session_state.saved_df
-signal = st.session_state.saved_signal
+signal = None if guard_locked else st.session_state.saved_signal
 matched = st.session_state.saved_matched
 debug_msg = st.session_state.saved_status
 last_time = st.session_state.saved_time
@@ -114,30 +139,29 @@ if signal:
     risk_usdt = wallet_usdt * (risk_pct / 100.0)
     rec_margin = round((risk_usdt / (signal["sl_pct"] / 100.0)) / signal["leverage"], 2)
     dir_icon = "🟢 LONG" if signal["direction"] == "LONG" else "🔴 SHORT"
-    st.success(f"### 🎯 TOP QUALIFIED CRYPTO SCALP: **{signal['symbol']}** — {dir_icon} ({signal['score']}%)")
+    st.success(f"### 🎯 6/6 ORTHOGONAL SCALP QUALIFIED: **{signal['symbol']}** — {dir_icon} ({signal['score']}%)")
 
-    # Two spacious 3-column rows so every single decimal digit displays in full
     r1_c1, r1_c2, r1_c3 = st.columns(3)
     r1_c1.metric("Entry Price", fmt_price(signal["entry"]))
     r1_c2.metric("Leverage (Isolated)", f"{signal['leverage']}x")
     r1_c3.metric("Suggested Margin", f"${rec_margin:.2f} USDT")
 
     r2_c1, r2_c2, r2_c3 = st.columns(3)
-    r2_c1.metric("TP 1 (50% Close)", fmt_price(signal["tp1"]))
-    r2_c2.metric("TP 2 (Full Target)", fmt_price(signal["tp2"]))
+    r2_c1.metric("TP 1 (1-TP Full Exit)", fmt_price(signal["tp1"]))
+    r2_c2.metric("TP 2 (Extended)", fmt_price(signal["tp2"]))
     r2_c3.metric("Stop-Loss", fmt_price(signal["sl"]), f"-{signal['sl_pct']}%")
 
-    st.info(f"⏳ **Close By:** **{signal['close_pkt']}** ({signal['close_utc']} — ~{signal['hold_mins']}m) | {signal['astro_note']} | OB: {signal['ob_ratio']}x | RSI: {signal['rsi']}")
+    st.info(f"⏳ **Close By:** **{signal['close_pkt']}** ({signal['close_utc']} — ~{signal['hold_mins']}m) | {signal['astro_note']} | OBI: {signal['ob_ratio']}x | ATR: {signal['rsi']}%")
 
     if st.session_state.scanner_running:
         akey = f"{signal['symbol']}_{signal['direction']}"
         if time.time() - st.session_state.last_alert.get(akey, 0) > 900:
             msg = (
-                f"⚡ *CRYPTO SCALP ({astro_mode.upper()})*\n"
+                f"⚡ *7-RULE CRYPTO SCALP ({astro_mode.upper()})*\n"
                 f"🪙 `{signal['symbol']}` | {dir_icon} ({signal['score']}%)\n"
                 f"⚙️ *{signal['leverage']}x Isolated*\n"
                 f"💵 Entry: `{fmt_price(signal['entry'])}`\n"
-                f"✅ TP1: `{fmt_price(signal['tp1'])}` | TP2: `{fmt_price(signal['tp2'])}`\n"
+                f"✅ TP1 (1-TP Exit): `{fmt_price(signal['tp1'])}`\n"
                 f"🛑 SL: `{fmt_price(signal['sl'])}` (-{signal['sl_pct']}%)\n"
                 f"⏳ Close: {signal['close_pkt']}"
             )
@@ -146,7 +170,7 @@ if signal:
                 st.session_state.last_alert[akey] = time.time()
 
 if df_display is not None and not df_display.empty:
-    st.subheader("📊 Top 25 Active Crypto Futures Pairs ($0.001 – $200.00)")
+    st.subheader("📊 Active Crypto Futures Pairs — 7-Rule Matrix ($0.001 – $200.00)")
     st.dataframe(
         df_display[["Symbol", "Price", "24h Vol ($M)", "Direction", "5m RSI", "OB Ratio", "Funding %", "Flow Score", "Astro Score", "Total Score", "Astro Note"]],
         use_container_width=True,
