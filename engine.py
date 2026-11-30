@@ -73,23 +73,30 @@ def run_market_scan(mode="Western"):
     for c in cands:
         try:
             df5 = fetch_okx_candles(c["base"], "5m", 105)
-            df15 = fetch_okx_candles(c["base"], "15m", 96)
+            df15 = fetch_okx_candles(c["base"], "15m", 105)
+            df1h = fetch_okx_candles(c["base"], "1H", 105)
             obd = requests.get(BASE + "/orderbook", params={"symbol": c["inst"]}, timeout=4).json().get("orderBook", {})
-            if len(df5) < 100 or len(df15) < 50:
+            if len(df5) < 100 or len(df15) < 100 or len(df1h) < 100:
                 continue
 
             price = last_val(df5["close"])
             if price <= 0:
                 continue
 
-            hi24, lo24 = float(df15["high"].max()), float(df15["low"].min())
+            hi24, lo24 = float(df15["high"].tail(96).max()), float(df15["low"].tail(96).min())
             room_hi = ((hi24 - price) / max(price, 1e-9)) * 100.0
             room_lo = ((price - lo24) / max(lo24, 1e-9)) * 100.0
 
+            # 1H MA(99) & 15m MA(99) Major Resistance/Support Guard (blocks NEAR at $3.001 below $3.008 1H MA99)
+            h1_ma99 = last_val(df1h["close"].rolling(99).mean())
+            m15_ma99 = last_val(df15["close"].rolling(99).mean())
+            h1_bull_clear = (price > h1_ma99) and (price > m15_ma99)
+            h1_bear_clear = (price < h1_ma99) and (price < m15_ma99)
+
             m15_ma7 = last_val(df15["close"].rolling(7).mean())
             m15_ma25 = last_val(df15["close"].rolling(25).mean())
-            m15_bull = (price > m15_ma25) and (m15_ma7 >= m15_ma25)
-            m15_bear = (price < m15_ma25) and (m15_ma7 <= m15_ma25)
+            m15_bull = (price > m15_ma25) and (m15_ma7 >= m15_ma25) and h1_bull_clear
+            m15_bear = (price < m15_ma25) and (m15_ma7 <= m15_ma25) and h1_bear_clear
 
             ma7 = last_val(df5["close"].rolling(7).mean())
             ma25 = last_val(df5["close"].rolling(25).mean())
@@ -100,7 +107,6 @@ def run_market_scan(mode="Western"):
             tr = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
             atr_pct = (last_val(tr.rolling(14).mean()) / price) * 100.0
 
-            # Active Mover + Climax Volume Cap (0.75x - 2.30x avoids 3.4x+ spike retracements)
             recent_vol = float(df5["volume"].tail(3).mean())
             avg_vol = float(df5["volume"].tail(30).mean())
             vol_pulse = recent_vol / max(avg_vol, 1e-9)
@@ -112,12 +118,13 @@ def run_market_scan(mode="Western"):
             bull_5m = (price > ma25) and (ma7 >= ma25) and m15_bull
             bear_5m = (price < ma25) and (ma7 <= ma25) and m15_bear
 
-            daily_bull_ok = c["signed_pct"] > -2.5 and c["fund"] <= 0.04
-            daily_bear_ok = c["signed_pct"] < 2.5 and c["fund"] >= -0.005
+            # Only LONG green coins (> 0.0%) and only SHORT red coins (< 0.0%)
+            daily_bull_ok = c["signed_pct"] > 0.0 and c["fund"] <= 0.04
+            daily_bear_ok = c["signed_pct"] < 0.0 and c["fund"] >= -0.005
 
             mov_bonus = 10.0 if (atr_pct >= 0.32 and 1.00 <= vol_pulse <= 2.30) else (0.0 if is_moving else -25.0)
-            lp = 25.0 + mov_bonus + (25.0 if bull_5m else -15.0) + (20.0 if (44.0 <= rsi <= 65.0) else -20.0) + (10.0 if price >= vwap else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
-            sp = 25.0 + mov_bonus + (25.0 if bear_5m else -15.0) + (20.0 if (38.0 <= rsi <= 56.0) else -20.0) + (10.0 if price <= vwap else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
+            lp = 25.0 + mov_bonus + (25.0 if bull_5m else -20.0) + (20.0 if (44.0 <= rsi <= 65.0) else -20.0) + (10.0 if price >= vwap else 0.0) + (10.0 if room_hi >= 0.90 else -30.0)
+            sp = 25.0 + mov_bonus + (25.0 if bear_5m else -20.0) + (20.0 if (38.0 <= rsi <= 56.0) else -20.0) + (10.0 if price <= vwap else 0.0) + (10.0 if room_lo >= 0.90 else -30.0)
 
             if btc_state == "BULL":
                 lp, sp = lp + 8.0, sp - 15.0
@@ -133,7 +140,7 @@ def run_market_scan(mode="Western"):
             total = round(min(99.0, flow * 0.80 + astro * 0.20), 1)
             r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
 
-            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": ob, "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": safe, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | ATR:{atr_pct:.2f}% | Vol:{vol_pulse:.1f}x | {r_txt} | {anote}"})
+            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(rsi, 1), "OB Ratio": ob, "Funding %": round(c["fund"], 4), "Flow Score": round(flow, 1), "Astro Score": round(astro, 1), "Total Score": total, "SAFE": safe, "ATR %": atr_pct, "Astro Note": f"BTC:{btc_state} | 1H-MA99 OK | ATR:{atr_pct:.2f}% | {r_txt} | {anote}"})
         except Exception:
             continue
 
@@ -155,4 +162,4 @@ def run_market_scan(mode="Western"):
         c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
         sig = dict(symbol=b["Symbol"], direction=b["Direction"], score=sc, leverage=lev, entry=ent, tp1=tp1, tp2=tp2, sl=sl, sl_pct=round(sl_p * 100, 2), close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"), hold_mins=20, astro_note=b["Astro Note"], ob_ratio=b["OB Ratio"], rsi=b["5m RSI"])
-    return df, sig, len(cands), f"BTC:{btc_state} | Active Movers ({len(rows)} scored)"
+    return df, sig, len(cands), f"BTC:{btc_state} | 1H-MA99 Guard ({len(rows)} scored)"
