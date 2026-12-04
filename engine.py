@@ -1,6 +1,5 @@
 import requests, pandas as pd, numpy as np, pytz
 from datetime import datetime, timedelta
-from astro_core import get_astro, score_astro
 
 PROTO = "https" + chr(58) + chr(47) + chr(47)
 BASE = PROTO + chr(46).join(["futures", "kraken", "com"]) + "/derivatives/api/v3"
@@ -42,8 +41,7 @@ def fetch_micro(base):
         return bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, float(list(fr).pop().get("fundingRate") or 0)
     except Exception:
         return 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0
-
-def run_market_scan(mode="Western"):
+def run_market_scan(mode="Pure Technical"):
     try:
         r = requests.get(BASE + "/tickers", headers=HEADERS, timeout=8)
         if r.status_code != 200: return pd.DataFrame(), None, 0, f"HTTP {r.status_code}"
@@ -61,7 +59,7 @@ def run_market_scan(mode="Western"):
     except Exception as e:
         return pd.DataFrame(), None, 0, f"Err: {e}"
 
-    astro_ctx, rows = get_astro(mode), []
+    rows = []
     for c in cands:
         try:
             df1, df5, df15 = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100)
@@ -96,11 +94,9 @@ def run_market_scan(mode="Western"):
             lh, sh = sum([c1_vol, c2_l, c3_l, c4_surge, c5_l, c6_l]), sum([c1_vol, c2_s, c3_s, c4_surge, c5_s, c6_s])
             direction = "LONG" if lh >= sh else "SHORT"
             hits = lh if direction == "LONG" else sh
-            astro_sc, astro_txt = score_astro(c["base"], astro_ctx, mode)
-            flow_sc = round((hits / 6.0) * 100.0, 1)
-            total_sc = round((flow_sc * 0.80) + (astro_sc * 0.20), 1)
+            sc = round((hits / 6.0) * 100.0, 1)
             r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
-            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": flow_sc, "Astro Score": round(astro_sc, 1), "Total Score": total_sc, "SAFE": (hits == 6) and (not astro_ctx["voc"]), "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | {astro_txt}"})
+            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": (hits == 6), "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | CVD:{rec_cvd:+.0f}"})
         except Exception:
             continue
 
@@ -115,5 +111,5 @@ def run_market_scan(mode="Western"):
         is_l = b["Direction"] == "LONG"
         c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
-        sig = dict(symbol=b["Symbol"], direction=b["Direction"], score=float(b["Total Score"]), leverage=(25 if float(b["Astro Score"]) >= 65.0 else 20), entry=ent, tp1=(ent * (1 + tp1_p) if is_l else ent * (1 - tp1_p)), tp2=(ent * (1 + tp2_p) if is_l else ent * (1 - tp2_p)), sl=(ent * (1 - sl_p) if is_l else ent * (1 + sl_p)), sl_pct=round(sl_p * 100, 2), ob_ratio=b["OB Ratio"], rsi=b["5m RSI"], close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"), hold_mins=20, astro_note=b["Astro Note"])
+        sig = dict(symbol=b["Symbol"], direction=b["Direction"], score=float(b["Total Score"]), leverage=20, entry=ent, tp1=(ent * (1 + tp1_p) if is_l else ent * (1 - tp1_p)), tp2=(ent * (1 + tp2_p) if is_l else ent * (1 - tp2_p)), sl=(ent * (1 - sl_p) if is_l else ent * (1 + sl_p)), sl_pct=round(sl_p * 100, 2), ob_ratio=b["OB Ratio"], rsi=b["5m RSI"], close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"), hold_mins=20, astro_note=b["Astro Note"])
     return df, sig, len(cands), "OK"
