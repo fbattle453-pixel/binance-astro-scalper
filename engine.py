@@ -1,115 +1,150 @@
-import requests, pandas as pd, numpy as np, pytz
-from datetime import datetime, timedelta
+import streamlit as st, requests, os, time, pytz
+from datetime import datetime
+from engine import run_market_scan
 
-PROTO = "https" + chr(58) + chr(47) + chr(47)
-BASE = PROTO + chr(46).join(["futures", "kraken", "com"]) + "/derivatives/api/v3"
-OKX_API = PROTO + chr(46).join(["www", "okx", "com"]) + "/api/v5"
-HEADERS = {"User-Agent": "Mozilla/5.0"}
-COINS = {
-    "SOL", "XRP", "SUI", "NEAR", "LINK", "FET", "AVAX", "DOT", "ADA", "UNI",
-    "ATOM", "TRX", "OM", "APT", "ARB", "OP", "INJ", "TIA", "LTC", "FIL",
-    "RENDER", "SEI", "DOGE", "PEPE", "WIF", "BONK", "AAVE", "TAO", "HYPE",
-    "ENA", "WLD", "ICP", "ETC", "ALGO", "VET", "TON", "GALA", "SAND", "MANA",
-    "CRV", "DYDX", "RUNE", "ORDI", "JUP", "PYTH", "STRK", "ZK", "NOT", "BOME"
-}
+st.set_page_config(page_title="Crypto Momentum Scalp Scanner", page_icon="⚡", layout="wide")
 
-def last_val(s): return float(s.to_list().pop())
-
-def fetch_candles(base, bar="5m", limit=100):
-    r = requests.get(f"{OKX_API}/market/candles", params={"instId": f"{base}-USDT-SWAP", "bar": bar, "limit": str(limit)}, headers=HEADERS, timeout=4).json()
-    rows = []
-    for x in reversed(r.get("data", [])):
-        it = iter(x); next(it)
-        rows.append({"open": float(next(it)), "high": float(next(it)), "low": float(next(it)), "close": float(next(it)), "volume": float(next(it))})
-    return pd.DataFrame(rows)
-
-def fetch_micro(base):
+def get_secret(key):
     try:
-        bk = requests.get(f"{OKX_API}/market/books", params={"instId": f"{base}-USDT-SWAP", "sz": "5"}, headers=HEADERS, timeout=4).json()
-        book = list(bk.get("data", [])).pop()
-        bids, asks = book.get("bids", []), book.get("asks", [])
-        bb, ba = float(next(iter(list(bids).pop(0)))), float(next(iter(list(asks).pop(0))))
-        obi = sum(float(list(b).pop(1)) for b in bids) / max(sum(float(list(a).pop(1)) for a in asks), 1e-9)
-        trd = requests.get(f"{OKX_API}/market/trades", params={"instId": f"{base}-USDT-SWAP", "limit": "100"}, headers=HEADERS, timeout=4).json()
-        deltas = [float(t.get("sz") or 0) * (1.0 if t.get("side") == "buy" else -1.0) for t in reversed(trd.get("data", []))]
-        rec_cvd = sum(deltas[-25:]) if len(deltas) >= 25 else sum(deltas)
-        prior_cvd = (sum(deltas[:-25]) / 3.0) if len(deltas) >= 50 else 0.0
-        oi_l = requests.get(f"{OKX_API}/rubik/stat/contracts/open-interest-history", params={"instId": f"{base}-USDT-SWAP", "period": "5m"}, headers=HEADERS, timeout=4).json().get("data", [])
-        oi_now = float(list(list(oi_l).pop(0)).pop(1)) if len(oi_l) >= 4 else 1.0
-        oi_15m = float(list(list(oi_l).pop(3)).pop(1)) if len(oi_l) >= 4 else 1.0
-        fr = requests.get(f"{OKX_API}/public/funding-rate", params={"instId": f"{base}-USDT-SWAP"}, headers=HEADERS, timeout=4).json().get("data", [])
-        return bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, float(list(fr).pop().get("fundingRate") or 0)
+        if key in st.secrets: return str(st.secrets[key]).strip()
     except Exception:
-        return 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0
-def run_market_scan(mode="Pure Technical"):
+        pass
+    return os.environ.get(key, "").strip()
+
+def send_telegram(msg):
+    token, chat_id = get_secret("TELEGRAM_BOT_TOKEN"), get_secret("TELEGRAM_CHAT_ID")
+    if not token or not chat_id: return False, "Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID"
     try:
-        r = requests.get(BASE + "/tickers", headers=HEADERS, timeout=8)
-        if r.status_code != 200: return pd.DataFrame(), None, 0, f"HTTP {r.status_code}"
-        cands = []
-        for t in r.json().get("tickers", []):
-            sym = t.get("symbol", "")
-            if not sym.startswith("PF_") or not sym.endswith("USD"): continue
-            base = sym.replace("PF_", "").replace("USD", "")
-            if base not in COINS: continue
-            p, vol, op = float(t.get("last") or 0), float(t.get("volumeQuote") or 0), float(t.get("open24h") or 0)
-            pct = abs((p - op) / op) * 100.0 if op > 0 else 1.0
-            if 0.001 <= p <= 200.00 and vol >= 100_000:
-                cands.append({"base": base, "sym": f"{base}USDT", "vol": vol, "rank": pct * np.log10(max(vol, 10))})
-        cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:15]
+        host = chr(46).join(["api", "telegram", "org"])
+        endpoint = "https" + chr(58) + chr(47) + chr(47) + host + "/bot" + token + "/sendMessage"
+        r = requests.post(endpoint, json={"chat_id": chat_id, "text": msg, "parse_mode": "Markdown"}, timeout=8)
+        return (True, "OK") if r.status_code == 200 else (False, r.json().get("description", f"HTTP {r.status_code}"))
     except Exception as e:
-        return pd.DataFrame(), None, 0, f"Err: {e}"
+        return False, str(e)
 
-    rows = []
-    for c in cands:
-        try:
-            df1, df5, df15 = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100)
-            if len(df1) < 20 or len(df5) < 30 or len(df15) < 60: continue
-            price, open5, high5, low5 = last_val(df1["close"]), last_val(df5["open"]), last_val(df5["high"]), last_val(df5["low"])
-            bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, fund = fetch_micro(c["base"])
-            if price <= 0 or bb <= 0: continue
+def fmt_price(val):
+    if val < 0.01: return f"${val:.6f}"
+    if val < 1.0: return f"${val:.5f}"
+    return f"${val:.4f}"
 
-            tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
-            atr_r = last_val(tr5.rolling(14).mean()) / price
-            c1_vol = (atr_r >= 0.0032) and (((ba - bb) / price) < 0.00025)
+for k, v in [
+    ("last_alert", {}), ("scanner_running", False), ("saved_df", None),
+    ("saved_signal", None), ("saved_matched", 0), ("saved_time", "—"),
+    ("saved_status", "Ready — Click Start Scanner when you want to trade"),
+    ("consec_losses", 0), ("daily_pnl_pct", 0.0), ("last_exit_ts", 0.0), ("last_exit_sym", "")
+]:
+    if k not in st.session_state: st.session_state[k] = v
 
-            e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
-            e20_15 = df15["close"].ewm(span=20).mean()
-            c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3]))
-            c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3]))
+st.title("⚡ Pure-Technical 6-Gate Momentum Scalp Scanner ($0.001 – $200)")
 
-            move_5m, body5 = (price - open5) / open5, abs(price - open5) / max(high5 - low5, 1e-9)
-            c3_l = (price > float(df1["high"].iloc[-11:-1].max())) and (0.0010 <= move_5m <= 0.0045) and (body5 >= 0.55)
-            c3_s = (price < float(df1["low"].iloc[-11:-1].min())) and (-0.0045 <= move_5m <= -0.0010) and (body5 >= 0.55)
+c1, c2, c3 = st.columns([0.9, 0.9, 1.8])
+with c1:
+    if st.button("▶️ Start Scanner", use_container_width=True, type="primary" if not st.session_state.scanner_running else "secondary"):
+        st.session_state.scanner_running = True
+        st.session_state.last_alert = {}
+        st.rerun()
+with c2:
+    if st.button("⏹️ Stop Scanner", use_container_width=True, type="primary" if st.session_state.scanner_running else "secondary"):
+        st.session_state.scanner_running = False
+        st.rerun()
+with c3:
+    tg_ready = bool(get_secret("TELEGRAM_BOT_TOKEN") and get_secret("TELEGRAM_CHAT_ID"))
+    state_badge = "🟢 SCANNING (20s)" if st.session_state.scanner_running else "⏸️ STANDBY / FROZEN"
+    st.markdown(f"**Status:** {state_badge} | **Mode:** Pure Technical | **Telegram:** {'✅ Connected' if tg_ready else '⚠️ Missing Secrets'}")
 
-            v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
-            c4_surge = (v1_now >= v1_avg * 1.45) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.15)
-            c5_l = (rec_cvd > 0) and (rec_cvd > prior_cvd * 1.25) and (obi >= 0.85)
-            c5_s = (rec_cvd < 0) and (rec_cvd < prior_cvd * 1.25) and (obi <= 1.18)
+with st.sidebar:
+    st.header("🛡️ 20x Position Calculator")
+    wallet_usdt = st.number_input("Futures Wallet (USDT)", min_value=5.0, value=500.0, step=10.0)
+    risk_pct = st.slider("Max Risk per Scalp (%)", min_value=0.5, max_value=5.0, value=2.0, step=0.5)
+    st.divider()
+    st.subheader("🚦 Rule #7: Streak & Cooldown Guard")
+    st.caption(f"Consecutive Losses: **{st.session_state.consec_losses} / 3** | Daily PnL: **{st.session_state.daily_pnl_pct:+.2f}%**")
+    g1, g2 = st.columns(2)
+    with g1:
+        if st.button("✅ Log Win (+0.55%)", use_container_width=True):
+            st.session_state.consec_losses = 0
+            st.session_state.daily_pnl_pct += 0.55
+            st.session_state.last_exit_ts = time.time()
+            st.session_state.last_exit_sym = st.session_state.saved_signal["symbol"] if st.session_state.saved_signal else ""
+            st.rerun()
+    with g2:
+        if st.button("❌ Log Loss (-0.42%)", use_container_width=True):
+            st.session_state.consec_losses += 1
+            st.session_state.daily_pnl_pct -= 0.42
+            st.session_state.last_exit_ts = time.time()
+            st.session_state.last_exit_sym = st.session_state.saved_signal["symbol"] if st.session_state.saved_signal else ""
+            st.rerun()
+    if st.button("🔄 Reset Daily Guard", use_container_width=True):
+        st.session_state.consec_losses, st.session_state.daily_pnl_pct, st.session_state.last_exit_ts = 0, 0.0, 0.0
+        st.rerun()
+    st.divider()
+    if st.button("📲 Send Test Telegram Alert", use_container_width=True):
+        ok, info = send_telegram("✅ *Test Alert:* Pure-Technical 6-Gate Momentum Scalper is ready!")
+        st.success("Sent! Check your Telegram.") if ok else st.error(f"Telegram Error: {info}")
+guard_locked = (st.session_state.consec_losses >= 3) or (st.session_state.daily_pnl_pct <= -2.0)
 
-            room_hi = ((float(df15["high"].tail(48).max()) - price) / price) * 100.0
-            room_lo = ((price - float(df15["low"].tail(48).min())) / max(float(df15["low"].tail(48).min()), 1e-9)) * 100.0
-            c6_l = (oi_now >= oi_15m * 1.0005) and (fund < 0.0004) and (room_hi >= 0.65)
-            c6_s = (oi_now >= oi_15m * 1.0005) and (fund > -0.0004) and (room_lo >= 0.65)
+if guard_locked:
+    st.error("🛑 **Rule #7 Guard Active:** 3 Consecutive Losses or -2.0% Daily PnL limit reached. Click **Reset Daily Guard** in the sidebar to resume.")
+elif st.session_state.scanner_running:
+    with st.spinner("Scanning 1m/5m/15m Breakouts, Volume Surge & Taker CVD..."):
+        df_results, signal, matched, debug_msg = run_market_scan("Pure Technical")
+        if not df_results.empty:
+            if signal and signal["symbol"] == st.session_state.last_exit_sym and (time.time() - st.session_state.last_exit_ts < 900):
+                signal = None
+                debug_msg += " | 15m Symbol Cooldown"
+            st.session_state.saved_df = df_results
+            st.session_state.saved_signal = signal
+            st.session_state.saved_matched = matched
+            st.session_state.saved_status = debug_msg
+            st.session_state.saved_time = datetime.now(pytz.timezone("Asia/Karachi")).strftime("%I:%M:%S %p PKT")
+elif st.session_state.saved_df is None:
+    st.info("👋 **Ready to Trade:** Click **▶️ Start Scanner** to evaluate all 6 strict momentum breakout gates.")
+else:
+    st.info("⏸️ **Scanner Stopped:** Holding your last qualified signal on screen. Click **▶️ Start Scanner** anytime for a fresh scan.")
 
-            lh, sh = sum([c1_vol, c2_l, c3_l, c4_surge, c5_l, c6_l]), sum([c1_vol, c2_s, c3_s, c4_surge, c5_s, c6_s])
-            direction = "LONG" if lh >= sh else "SHORT"
-            hits = lh if direction == "LONG" else sh
-            sc = round((hits / 6.0) * 100.0, 1)
-            r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
-            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": (hits == 6), "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | CVD:{rec_cvd:+.0f}"})
-        except Exception:
-            continue
+df_display = st.session_state.saved_df
+signal = None if guard_locked else st.session_state.saved_signal
+st.caption(f"Last Scan: {st.session_state.saved_time} | Filtered Crypto Pairs ($0.001–$200): Top {st.session_state.saved_matched} analyzed | Status: {st.session_state.saved_status}")
 
-    if not rows: return pd.DataFrame(), None, len(cands), "No pairs scored"
-    df = pd.DataFrame(rows).sort_values(["SAFE", "Total Score"], ascending=[False, False]).reset_index(drop=True)
-    sig = None
-    for b in df[df["SAFE"] == True].to_dict("records")[:1]:
-        ent, atr = float(b["Price"]), max(0.32, float(b["ATR %"]))
-        tp1_p = round(max(0.0045, min(0.0060, (atr * 1.35) / 100.0)), 4)
-        tp2_p = round(max(0.0075, min(0.0085, (atr * 2.10) / 100.0)), 4)
-        sl_p = round(max(0.0035, min(0.0048, tp1_p * 0.78)), 4)
-        is_l = b["Direction"] == "LONG"
-        c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
-        c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
-        sig = dict(symbol=b["Symbol"], direction=b["Direction"], score=float(b["Total Score"]), leverage=20, entry=ent, tp1=(ent * (1 + tp1_p) if is_l else ent * (1 - tp1_p)), tp2=(ent * (1 + tp2_p) if is_l else ent * (1 - tp2_p)), sl=(ent * (1 - sl_p) if is_l else ent * (1 + sl_p)), sl_pct=round(sl_p * 100, 2), ob_ratio=b["OB Ratio"], rsi=b["5m RSI"], close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"), hold_mins=20, astro_note=b["Astro Note"])
-    return df, sig, len(cands), "OK"
+if signal:
+    risk_usdt = wallet_usdt * (risk_pct / 100.0)
+    rec_margin = round((risk_usdt / (signal["sl_pct"] / 100.0)) / signal["leverage"], 2)
+    dir_icon = "🟢 LONG" if signal["direction"] == "LONG" else "🔴 SHORT"
+    st.success(f"### 🎯 6/6 MOMENTUM SCALP QUALIFIED: **{signal['symbol']}** — {dir_icon} ({signal['score']}%)")
+
+    r1_c1, r1_c2, r1_c3 = st.columns(3)
+    r1_c1.metric("Entry Price", fmt_price(signal["entry"]))
+    r1_c2.metric("Leverage (Isolated)", f"{signal['leverage']}x")
+    r1_c3.metric("Suggested Margin", f"${rec_margin:.2f} USDT")
+
+    r2_c1, r2_c2, r2_c3 = st.columns(3)
+    r2_c1.metric("TP 1 (1-TP Full Exit)", fmt_price(signal["tp1"]))
+    r2_c2.metric("TP 2 (Extended)", fmt_price(signal["tp2"]))
+    r2_c3.metric("Stop-Loss", fmt_price(signal["sl"]), f"-{signal['sl_pct']}%")
+
+    st.info(f"⏳ **Close By:** **{signal['close_pkt']}** ({signal['close_utc']} — ~{signal['hold_mins']}m) | {signal['astro_note']} | OBI: {signal['ob_ratio']}x | ATR: {signal['rsi']}%")
+
+    if st.session_state.scanner_running:
+        akey = f"{signal['symbol']}_{signal['direction']}"
+        if time.time() - st.session_state.last_alert.get(akey, 0) > 900:
+            msg = (
+                f"⚡ *6-GATE MOMENTUM SCALP*\n"
+                f"🪙 `{signal['symbol']}` | {dir_icon} ({signal['score']}%)\n"
+                f"⚙️ *{signal['leverage']}x Isolated*\n"
+                f"💵 Entry: `{fmt_price(signal['entry'])}`\n"
+                f"✅ TP1 (0.45–0.60%): `{fmt_price(signal['tp1'])}`\n"
+                f"🎯 TP2 (0.75–0.85%): `{fmt_price(signal['tp2'])}`\n"
+                f"🛑 SL: `{fmt_price(signal['sl'])}` (-{signal['sl_pct']}%)\n"
+                f"⏳ Close By: {signal['close_pkt']}"
+            )
+            ok, _ = send_telegram(msg)
+            if ok: st.session_state.last_alert[akey] = time.time()
+
+if df_display is not None and not df_display.empty:
+    st.subheader("📊 Active Crypto Futures Pairs — 6-Gate Momentum Matrix ($0.001 – $200.00)")
+    clean_df = df_display.drop(columns=["Astro Score"], errors="ignore").rename(columns={"5m RSI": "5m ATR %", "Astro Note": "Gate Diagnostics"})
+    st.dataframe(clean_df, use_container_width=True, hide_index=True)
+
+if st.session_state.scanner_running and not guard_locked:
+    time.sleep(20)
+    st.rerun()
