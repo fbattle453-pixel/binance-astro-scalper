@@ -61,47 +61,54 @@ def run_market_scan(mode="Pure Technical"):
     rows = []
     for c in cands:
         try:
-            df1, df5, df15 = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100)
-            if len(df1) < 20 or len(df5) < 30 or len(df15) < 60: continue
+            df1, df5, df15, df1h = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 60), fetch_candles(c["base"], "1H", 50)
+            if len(df1) < 20 or len(df5) < 30 or len(df15) < 40 or len(df1h) < 30: continue
             price, open5, high5, low5 = last_val(df1["close"]), last_val(df5["open"]), last_val(df5["high"]), last_val(df5["low"])
             bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, fund = fetch_micro(c["base"])
             if price <= 0 or bb <= 0: continue
 
             max_1m_jump = float(((df1["high"].tail(10) - df1["low"].tail(10)) / df1["low"].tail(10)).max())
             curr_1m_jump = abs(price - last_val(df1["open"])) / last_val(df1["open"])
-            if max_1m_jump > 0.0075 or curr_1m_jump > 0.0050: continue
+            if max_1m_jump > 0.0075 or curr_1m_jump > 0.0045: continue
 
             tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
             atr_r = last_val(tr5.rolling(14).mean()) / price
             c1_vol = (0.0028 <= atr_r <= 0.0095) and (((ba - bb) / price) < 0.00025)
 
+            # 2. Multi-Timeframe Trend: 5m EMA9>21 + 15m EMA20 + 1H EMA25 macro filter (blocks counter-trend traps)
             e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
             e20_15 = df15["close"].ewm(span=20).mean()
-            c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3]))
-            c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3]))
+            e25_1h = df1h["close"].ewm(span=25).mean()
+            c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-2]))
+            c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-2]))
 
+            # 3. Early 1m Breakout (0.08% to 0.28% 5m impulse so we don't buy the top of the candle)
             move_5m, body5 = (price - open5) / open5, abs(price - open5) / max(high5 - low5, 1e-9)
-            c3_l = (price > float(df1["high"].iloc[-11:-1].max())) and (0.0008 <= move_5m <= 0.0045) and (body5 >= 0.50)
-            c3_s = (price < float(df1["low"].iloc[-11:-1].min())) and (-0.0045 <= move_5m <= -0.0008) and (body5 >= 0.50)
+            c3_l = (price > float(df1["high"].iloc[-11:-1].max())) and (0.0008 <= move_5m <= 0.0028) and (body5 >= 0.55)
+            c3_s = (price < float(df1["low"].iloc[-11:-1].min())) and (-0.0028 <= move_5m <= -0.0008) and (body5 >= 0.55)
 
+            # 4. Mandatory Real Volume Surge (>= 1.35x 1m average — never enter on 0.8x dead volume)
             v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
-            c4_surge = (v1_now >= v1_avg * 1.30) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.10)
-            c5_l = (rec_cvd > 0) and (rec_cvd > prior_cvd * 1.15) and (obi >= 0.80)
-            c5_s = (rec_cvd < 0) and (rec_cvd < prior_cvd * 1.15) and (obi <= 1.25)
+            c4_surge = (v1_now >= v1_avg * 1.35) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.10)
 
+            # 5. Live Taker CVD Acceleration
+            c5_l = (rec_cvd > 0) and (rec_cvd > prior_cvd * 1.15) and (obi >= 0.85)
+            c5_s = (rec_cvd < 0) and (rec_cvd < prior_cvd * 1.15) and (obi <= 1.18)
+
+            # 6. Supporting OI & Room Gate (optional bonus if 1-5 all pass)
             room_hi = ((float(df15["high"].tail(48).max()) - price) / price) * 100.0
             room_lo = ((price - float(df15["low"].tail(48).min())) / max(float(df15["low"].tail(48).min()), 1e-9)) * 100.0
-            c6_l = (oi_now >= oi_15m * 0.9998) and (fund < 0.0005) and (room_hi >= 0.55)
-            c6_s = (oi_now >= oi_15m * 0.9998) and (fund > -0.0005) and (room_lo >= 0.55)
+            c6_l = (oi_now >= oi_15m * 0.9995) and (fund < 0.0005) and (room_hi >= 0.60)
+            c6_s = (oi_now >= oi_15m * 0.9995) and (fund > -0.0005) and (room_lo >= 0.60)
 
-            core_l, core_s = all([c1_vol, c2_l, c3_l, c5_l]), all([c1_vol, c2_s, c3_s, c5_s])
+            core_l, core_s = all([c1_vol, c2_l, c3_l, c4_surge, c5_l]), all([c1_vol, c2_s, c3_s, c4_surge, c5_s])
             lh, sh = sum([c1_vol, c2_l, c3_l, c4_surge, c5_l, c6_l]), sum([c1_vol, c2_s, c3_s, c4_surge, c5_s, c6_s])
             direction = "LONG" if lh >= sh else "SHORT"
             hits = lh if direction == "LONG" else sh
             core_ok = core_l if direction == "LONG" else core_s
             sc = round((hits / 6.0) * 100.0, 1)
             r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
-            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": (core_ok and hits >= 5), "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | CVD:{rec_cvd:+.0f}"})
+            rows.append({"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": core_ok, "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | CVD:{rec_cvd:+.0f}"})
         except Exception:
             continue
 
