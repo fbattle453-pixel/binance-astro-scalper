@@ -69,32 +69,35 @@ def run_market_scan(mode="Pure Technical"):
 
             max_1m_jump = float(((df1["high"].tail(10) - df1["low"].tail(10)) / df1["low"].tail(10)).max())
             curr_1m_jump = abs(price - last_val(df1["open"])) / last_val(df1["open"])
-            if max_1m_jump > 0.0075 or curr_1m_jump > 0.0045: continue
+            if max_1m_jump > 0.0085 or curr_1m_jump > 0.0050: continue
 
             tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
             atr_r = last_val(tr5.rolling(14).mean()) / price
-            c1_vol = (0.0028 <= atr_r <= 0.0095) and (((ba - bb) / price) < 0.00025)
+            c1_vol = (0.0028 <= atr_r <= 0.0105) and (((ba - bb) / price) < 0.00025)
 
             e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
             e20_15 = df15["close"].ewm(span=20).mean()
             e25_1h = df1h["close"].ewm(span=25).mean()
-            c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-2]))
-            c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-2]))
+            c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h))
+            c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h))
 
-            move_5m, body5 = (price - open5) / open5, abs(price - open5) / max(high5 - low5, 1e-9)
-            c3_l = (price > float(df1["high"].iloc[-11:-1].max())) and (0.0006 <= move_5m <= 0.0038) and (body5 >= 0.50)
-            c3_s = (price < float(df1["low"].iloc[-11:-1].min())) and (-0.0038 <= move_5m <= -0.0006) and (body5 >= 0.50)
+            # 3. Active 4-Min Momentum Push + Closing Near Candle Extreme (no opposite wick rejection)
+            move_5m, rng5 = (price - open5) / open5, max(high5 - low5, 1e-9)
+            near_hi = ((high5 - price) / rng5) <= 0.25
+            near_lo = ((price - low5) / rng5) <= 0.25
+            c3_l = (price >= float(df1["high"].iloc[-5:-1].max())) and (0.0005 <= move_5m <= 0.0055) and near_hi
+            c3_s = (price <= float(df1["low"].iloc[-5:-1].min())) and (-0.0055 <= move_5m <= -0.0005) and near_lo
 
             v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
-            c4_surge = (v1_now >= v1_avg * 1.20) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.05)
+            c4_surge = (v1_now >= v1_avg * 1.15) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.00)
 
-            c5_l = (rec_cvd > 0) and (rec_cvd > prior_cvd * 1.10) and (obi >= 0.85)
-            c5_s = (rec_cvd < 0) and (rec_cvd < prior_cvd * 1.10) and (obi <= 1.18)
+            c5_l = (rec_cvd > 0) and (rec_cvd >= prior_cvd) and (obi >= 0.85)
+            c5_s = (rec_cvd < 0) and (rec_cvd <= prior_cvd) and (obi <= 1.20)
 
             room_hi = ((float(df15["high"].tail(48).max()) - price) / price) * 100.0
             room_lo = ((price - float(df15["low"].tail(48).min())) / max(float(df15["low"].tail(48).min()), 1e-9)) * 100.0
-            c6_l = (oi_now >= oi_15m * 0.9995) and (fund < 0.0005) and (room_hi >= 0.60)
-            c6_s = (oi_now >= oi_15m * 0.9995) and (fund > -0.0005) and (room_lo >= 0.60)
+            c6_l = (oi_now >= oi_15m * 0.9990) and (fund < 0.0005) and (room_hi >= 0.55)
+            c6_s = (oi_now >= oi_15m * 0.9990) and (fund > -0.0005) and (room_lo >= 0.55)
 
             core_l, core_s = all([c1_vol, c2_l, c3_l, c4_surge, c5_l]), all([c1_vol, c2_s, c3_s, c4_surge, c5_s])
             lh, sh = sum([c1_vol, c2_l, c3_l, c4_surge, c5_l, c6_l]), sum([c1_vol, c2_s, c3_s, c4_surge, c5_s, c6_s])
