@@ -75,27 +75,22 @@ def run_market_scan(mode="Pure Technical"):
             atr_r = last_val(tr5.rolling(14).mean()) / price
             c1_vol = (0.0028 <= atr_r <= 0.0095) and (((ba - bb) / price) < 0.00025)
 
-            # 2. Multi-Timeframe Trend: 5m EMA9>21 + 15m EMA20 + 1H EMA25 macro filter (blocks counter-trend traps)
             e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
             e20_15 = df15["close"].ewm(span=20).mean()
             e25_1h = df1h["close"].ewm(span=25).mean()
             c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-2]))
             c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-2]))
 
-            # 3. Early 1m Breakout (0.08% to 0.28% 5m impulse so we don't buy the top of the candle)
             move_5m, body5 = (price - open5) / open5, abs(price - open5) / max(high5 - low5, 1e-9)
-            c3_l = (price > float(df1["high"].iloc[-11:-1].max())) and (0.0008 <= move_5m <= 0.0028) and (body5 >= 0.55)
-            c3_s = (price < float(df1["low"].iloc[-11:-1].min())) and (-0.0028 <= move_5m <= -0.0008) and (body5 >= 0.55)
+            c3_l = (price > float(df1["high"].iloc[-11:-1].max())) and (0.0006 <= move_5m <= 0.0038) and (body5 >= 0.50)
+            c3_s = (price < float(df1["low"].iloc[-11:-1].min())) and (-0.0038 <= move_5m <= -0.0006) and (body5 >= 0.50)
 
-            # 4. Mandatory Real Volume Surge (>= 1.35x 1m average — never enter on 0.8x dead volume)
             v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
-            c4_surge = (v1_now >= v1_avg * 1.35) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.10)
+            c4_surge = (v1_now >= v1_avg * 1.20) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.05)
 
-            # 5. Live Taker CVD Acceleration
-            c5_l = (rec_cvd > 0) and (rec_cvd > prior_cvd * 1.15) and (obi >= 0.85)
-            c5_s = (rec_cvd < 0) and (rec_cvd < prior_cvd * 1.15) and (obi <= 1.18)
+            c5_l = (rec_cvd > 0) and (rec_cvd > prior_cvd * 1.10) and (obi >= 0.85)
+            c5_s = (rec_cvd < 0) and (rec_cvd < prior_cvd * 1.10) and (obi <= 1.18)
 
-            # 6. Supporting OI & Room Gate (optional bonus if 1-5 all pass)
             room_hi = ((float(df15["high"].tail(48).max()) - price) / price) * 100.0
             room_lo = ((price - float(df15["low"].tail(48).min())) / max(float(df15["low"].tail(48).min()), 1e-9)) * 100.0
             c6_l = (oi_now >= oi_15m * 0.9995) and (fund < 0.0005) and (room_hi >= 0.60)
