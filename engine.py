@@ -6,11 +6,10 @@ BASE = PROTO + chr(46).join(["futures", "kraken", "com"]) + "/derivatives/api/v3
 OKX_API = PROTO + chr(46).join(["www", "okx", "com"]) + "/api/v5"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 COINS = {
-    "SOL", "XRP", "SUI", "NEAR", "LINK", "FET", "AVAX", "DOT", "ADA", "UNI",
-    "ATOM", "TRX", "OM", "APT", "ARB", "OP", "INJ", "TIA", "LTC", "FIL",
-    "RENDER", "SEI", "DOGE", "PEPE", "WIF", "BONK", "AAVE", "TAO", "HYPE",
-    "ENA", "WLD", "ICP", "ETC", "ALGO", "VET", "TON", "GALA", "SAND", "MANA",
-    "CRV", "DYDX", "RUNE", "ORDI", "JUP", "PYTH", "STRK", "ZK", "NOT", "BOME"
+    "ETH", "BNB", "SOL", "XRP", "SUI", "NEAR", "LINK", "FET", "AVAX", "DOT",
+    "ADA", "UNI", "ATOM", "TRX", "APT", "ARB", "OP", "INJ", "TIA", "LTC",
+    "FIL", "RENDER", "SEI", "DOGE", "AAVE", "TAO", "ENA", "WLD", "ETC", "TON",
+    "CRV", "DYDX", "RUNE", "STX", "IMX", "GRT", "POL"
 }
 
 def last_val(s): return float(s.to_list().pop())
@@ -53,7 +52,7 @@ def run_market_scan(mode="Pure Technical"):
             if base not in COINS: continue
             p, vol, op = float(t.get("last") or 0), float(t.get("volumeQuote") or 0), float(t.get("open24h") or 0)
             pct = abs((p - op) / op) * 100.0 if op > 0 else 1.0
-            if 0.001 <= p <= 200.00 and vol >= 100_000:
+            if 0.05 <= p <= 1000.00 and vol >= 250_000 and pct <= 18.0:
                 cands.append({"base": base, "sym": f"{base}USDT", "vol": vol, "rank": pct * np.log10(max(vol, 10))})
         cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:15]
     except Exception as e:
@@ -68,9 +67,14 @@ def run_market_scan(mode="Pure Technical"):
             bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, fund = fetch_micro(c["base"])
             if price <= 0 or bb <= 0: continue
 
+            # Anti-Spike Filter: block coins that jumped >0.75% in a single 1m candle or >0.50% right now
+            max_1m_jump = float(((df1["high"].tail(10) - df1["low"].tail(10)) / df1["low"].tail(10)).max())
+            curr_1m_jump = abs(price - last_val(df1["open"])) / last_val(df1["open"])
+            if max_1m_jump > 0.0075 or curr_1m_jump > 0.0050: continue
+
             tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
             atr_r = last_val(tr5.rolling(14).mean()) / price
-            c1_vol = (atr_r >= 0.0032) and (((ba - bb) / price) < 0.00025)
+            c1_vol = (0.0030 <= atr_r <= 0.0095) and (((ba - bb) / price) < 0.00025)
 
             e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
             e20_15 = df15["close"].ewm(span=20).mean()
@@ -78,8 +82,8 @@ def run_market_scan(mode="Pure Technical"):
             c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3]))
 
             move_5m, body5 = (price - open5) / open5, abs(price - open5) / max(high5 - low5, 1e-9)
-            c3_l = (price > float(df1["high"].iloc[-11:-1].max())) and (0.0010 <= move_5m <= 0.0045) and (body5 >= 0.55)
-            c3_s = (price < float(df1["low"].iloc[-11:-1].min())) and (-0.0045 <= move_5m <= -0.0010) and (body5 >= 0.55)
+            c3_l = (price > float(df1["high"].iloc[-11:-1].max())) and (0.0010 <= move_5m <= 0.0042) and (body5 >= 0.55)
+            c3_s = (price < float(df1["low"].iloc[-11:-1].min())) and (-0.0042 <= move_5m <= -0.0010) and (body5 >= 0.55)
 
             v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
             c4_surge = (v1_now >= v1_avg * 1.45) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.15)
