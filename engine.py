@@ -79,8 +79,9 @@ def _eval_coin(c, bn_prices, btc_bull, btc_bear):
 
         e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
         e20_15, e25_1h = df15["close"].ewm(span=20).mean(), df1h["close"].ewm(span=25).mean()
-        c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (not btc_bear)
-        c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (not btc_bull)
+        # Require 1H EMA25 slope + price clearance of at least 0.15% past 1H EMA25 so we don't buy into 1H resistance
+        c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h) * 1.0015) and (last_val(e25_1h) > float(e25_1h.iloc[-3])) and (not btc_bear)
+        c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h) * 0.9985) and (last_val(e25_1h) < float(e25_1h.iloc[-3])) and (not btc_bull)
 
         move_5m, rng5 = (price - open5) / open5, max(high5 - low5, 1e-9)
         near_hi, near_lo = ((high5 - price) / rng5) <= 0.25, ((price - low5) / rng5) <= 0.25
@@ -89,23 +90,23 @@ def _eval_coin(c, bn_prices, btc_bull, btc_bear):
         c3_l = brk_l and (0.0005 <= move_5m <= 0.0075) and near_hi
         c3_s = brk_s and (-0.0075 <= move_5m <= -0.0005) and near_lo
 
+        # Mandatory Volume Surge (>= 1.15x 1m average — never enter on 0.5x dead volume)
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
         c4_surge = (v1_now >= v1_avg * 1.15) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.00)
         c5_l = (rec_cvd > 0) and (rec_cvd >= prior_cvd) and (obi >= 0.85)
         c5_s = (rec_cvd < 0) and (rec_cvd <= prior_cvd) and (obi <= 1.20)
 
-        # Full 24h room (96 x 15m) + >= 0.75% clearance so TP1 never sits beyond 24h High/Low
         room_hi = ((float(df15["high"].tail(96).max()) - price) / price) * 100.0
         room_lo = ((price - float(df15["low"].tail(96).min())) / max(float(df15["low"].tail(96).min()), 1e-9)) * 100.0
         c6_l = (oi_now >= oi_15m * 0.9990) and (fund < 0.0005) and (room_hi >= 0.75)
         c6_s = (oi_now >= oi_15m * 0.9990) and (fund > -0.0005) and (room_lo >= 0.75)
 
-        must_l = all([c1_vol, c2_l, c3_l, c5_l]) and (room_hi >= 0.75)
-        must_s = all([c1_vol, c2_s, c3_s, c5_s]) and (room_lo >= 0.75)
+        must_l = all([c1_vol, c2_l, c3_l, c4_surge, c5_l]) and (room_hi >= 0.75)
+        must_s = all([c1_vol, c2_s, c3_s, c4_surge, c5_s]) and (room_lo >= 0.75)
         lh, sh = sum([c1_vol, c2_l, c3_l, c4_surge, c5_l, c6_l]), sum([c1_vol, c2_s, c3_s, c4_surge, c5_s, c6_s])
         direction = "LONG" if lh >= sh else "SHORT"
         hits = lh if direction == "LONG" else sh
-        safe_ok = (must_l and hits >= 5) if direction == "LONG" else (must_s and hits >= 5)
+        safe_ok = must_l if direction == "LONG" else must_s
         sc = round((hits / 6.0) * 100.0, 1)
         r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
         return {"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": safe_ok, "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | CVD:{rec_cvd:+.0f}"}
