@@ -62,7 +62,7 @@ def _eval_coin(c, bn_prices):
 
         max_1m_jump = float(((df1["high"].tail(10) - df1["low"].tail(10)) / df1["low"].tail(10)).max())
         curr_1m_jump = abs(price - last_val(df1["open"])) / last_val(df1["open"])
-        if max_1m_jump > 0.0085 or curr_1m_jump > 0.0050: return None
+        if max_1m_jump > 0.0095 or curr_1m_jump > 0.0055: return None
 
         tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
         atr_r = last_val(tr5.rolling(14).mean()) / price
@@ -75,8 +75,10 @@ def _eval_coin(c, bn_prices):
 
         move_5m, rng5 = (price - open5) / open5, max(high5 - low5, 1e-9)
         near_hi, near_lo = ((high5 - price) / rng5) <= 0.25, ((price - low5) / rng5) <= 0.25
-        c3_l = (price >= float(df1["high"].iloc[-5:-1].max())) and (price > float(df15["high"].iloc[-2])) and (0.0005 <= move_5m <= 0.0055) and near_hi
-        c3_s = (price <= float(df1["low"].iloc[-5:-1].min())) and (price < float(df15["low"].iloc[-2])) and (-0.0055 <= move_5m <= -0.0005) and near_lo
+        brk_l = (price > float(df15["high"].iloc[-2])) or (price >= float(df1["high"].iloc[-9:-1].max()))
+        brk_s = (price < float(df15["low"].iloc[-2])) or (price <= float(df1["low"].iloc[-9:-1].min()))
+        c3_l = brk_l and (0.0005 <= move_5m <= 0.0075) and near_hi
+        c3_s = brk_s and (-0.0075 <= move_5m <= -0.0005) and near_lo
 
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
         c4_surge = (v1_now >= v1_avg * 1.15) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.00)
