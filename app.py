@@ -1,4 +1,4 @@
-import streamlit as st, requests, os, time, pytz
+import streamlit as st, streamlit.components.v1 as components, requests, os, time, pytz
 from datetime import datetime
 from engine import run_market_scan
 
@@ -10,6 +10,26 @@ def get_secret(key):
     except Exception:
         pass
     return os.environ.get(key, "").strip()
+
+def play_chime():
+    components.html("""
+    <script>
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.14);
+        gain.gain.setValueAtTime(0.25, ctx.currentTime + idx * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.14 + 0.35);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + idx * 0.14);
+        osc.stop(ctx.currentTime + idx * 0.14 + 0.36);
+      });
+    } catch (e) {}
+    </script>
+    """, height=0)
 
 def send_telegram(msg):
     token, chat_id = get_secret("TELEGRAM_BOT_TOKEN"), get_secret("TELEGRAM_CHAT_ID")
@@ -28,7 +48,7 @@ def fmt_price(val):
     return f"${val:.4f}"
 
 for k, v in [
-    ("last_alert", {}), ("scanner_running", False), ("saved_df", None),
+    ("last_alert", {}), ("last_chime", {}), ("scanner_running", False), ("saved_df", None),
     ("saved_signal", None), ("saved_matched", 0), ("saved_time", "—"),
     ("saved_status", "Ready — Click Start Scanner when you want to trade"),
     ("consec_losses", 0), ("daily_pnl_pct", 0.0), ("last_exit_ts", 0.0), ("last_exit_sym", "")
@@ -41,7 +61,7 @@ c1, c2, c3 = st.columns([0.9, 0.9, 1.8])
 with c1:
     if st.button("▶️ Start Scanner", use_container_width=True, type="primary" if not st.session_state.scanner_running else "secondary"):
         st.session_state.scanner_running = True
-        st.session_state.last_alert = {}
+        st.session_state.last_alert, st.session_state.last_chime = {}, {}
         st.rerun()
 with c2:
     if st.button("⏹️ Stop Scanner", use_container_width=True, type="primary" if st.session_state.scanner_running else "secondary"):
@@ -51,7 +71,6 @@ with c3:
     tg_ready = bool(get_secret("TELEGRAM_BOT_TOKEN") and get_secret("TELEGRAM_CHAT_ID"))
     state_badge = "🟢 SCANNING (20s)" if st.session_state.scanner_running else "⏸️ STANDBY / FROZEN"
     st.markdown(f"**Status:** {state_badge} | **Mode:** Pure Technical | **Telegram:** {'✅ Connected' if tg_ready else '⚠️ Missing Secrets'}")
-
 with st.sidebar:
     st.header("🛡️ 20x Position Calculator")
     wallet_usdt = st.number_input("Futures Wallet (USDT)", min_value=5.0, value=500.0, step=10.0)
@@ -78,15 +97,19 @@ with st.sidebar:
         st.session_state.consec_losses, st.session_state.daily_pnl_pct, st.session_state.last_exit_ts = 0, 0.0, 0.0
         st.rerun()
     st.divider()
+    if st.button("🔔 Test Audio Chime", use_container_width=True):
+        play_chime()
+        st.toast("🔊 Audio chime unlocked & tested!")
     if st.button("📲 Send Test Telegram Alert", use_container_width=True):
         ok, info = send_telegram("✅ *Test Alert:* Pure-Technical 6-Gate Momentum Scalper is ready!")
         st.success("Sent! Check your Telegram.") if ok else st.error(f"Telegram Error: {info}")
+
 guard_locked = (st.session_state.consec_losses >= 3) or (st.session_state.daily_pnl_pct <= -2.0)
 
 if guard_locked:
     st.error("🛑 **Rule #7 Guard Active:** 3 Consecutive Losses or -2.0% Daily PnL limit reached. Click **Reset Daily Guard** in the sidebar to resume.")
 elif st.session_state.scanner_running:
-    with st.spinner("Scanning 1m/5m/15m Breakouts, Volume Surge & Taker CVD..."):
+    with st.spinner("Scanning 1m/5m/15m/1H Breakouts, Volume Surge & Taker CVD..."):
         df_results, signal, matched, debug_msg = run_market_scan("Pure Technical")
         if not df_results.empty:
             if signal and signal["symbol"] == st.session_state.last_exit_sym and (time.time() - st.session_state.last_exit_ts < 900):
@@ -110,7 +133,7 @@ if signal:
     risk_usdt = wallet_usdt * (risk_pct / 100.0)
     rec_margin = round((risk_usdt / (signal["sl_pct"] / 100.0)) / signal["leverage"], 2)
     dir_icon = "🟢 LONG" if signal["direction"] == "LONG" else "🔴 SHORT"
-    st.success(f"### 🎯 6/6 MOMENTUM SCALP QUALIFIED: **{signal['symbol']}** — {dir_icon} ({signal['score']}%)")
+    st.success(f"### 🎯 SAFE MOMENTUM SCALP QUALIFIED: **{signal['symbol']}** — {dir_icon} ({signal['score']}%)")
 
     r1_c1, r1_c2, r1_c3 = st.columns(3)
     r1_c1.metric("Entry Price", fmt_price(signal["entry"]))
@@ -126,9 +149,12 @@ if signal:
 
     if st.session_state.scanner_running:
         akey = f"{signal['symbol']}_{signal['direction']}"
+        if time.time() - st.session_state.last_chime.get(akey, 0) > 300:
+            play_chime()
+            st.session_state.last_chime[akey] = time.time()
         if time.time() - st.session_state.last_alert.get(akey, 0) > 900:
             msg = (
-                f"⚡ *6-GATE MOMENTUM SCALP*\n"
+                f"⚡ *SAFE MOMENTUM SCALP*\n"
                 f"🪙 `{signal['symbol']}` | {dir_icon} ({signal['score']}%)\n"
                 f"⚙️ *{signal['leverage']}x Isolated*\n"
                 f"💵 Entry: `{fmt_price(signal['entry'])}`\n"
@@ -142,7 +168,7 @@ if signal:
 
 if df_display is not None and not df_display.empty:
     st.subheader("📊 Active Crypto Futures Pairs — 6-Gate Momentum Matrix ($0.001 – $200.00)")
-    clean_df = df_display.drop(columns=["Astro Score"], errors="ignore").rename(columns={"5m RSI": "5m ATR %", "Astro Note": "Gate Diagnostics"})
+    clean_df = df_display.drop(columns=["Astro Score", "ATR %"], errors="ignore").rename(columns={"5m RSI": "5m ATR %", "Astro Note": "Gate Diagnostics"})
     st.dataframe(clean_df, use_container_width=True, hide_index=True)
 
 if st.session_state.scanner_running and not guard_locked:
