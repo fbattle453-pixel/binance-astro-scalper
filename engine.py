@@ -88,15 +88,15 @@ def _eval_coin(c, bn_prices):
         c6_l = (oi_now >= oi_15m * 0.9990) and (fund < 0.0005) and (room_hi >= 0.55)
         c6_s = (oi_now >= oi_15m * 0.9990) and (fund > -0.0005) and (room_lo >= 0.55)
 
-        core_l = all([c1_vol, c2_l, c3_l, c4_surge, c5_l]) and (room_hi >= 0.55)
-        core_s = all([c1_vol, c2_s, c3_s, c4_surge, c5_s]) and (room_lo >= 0.55)
+        must_l = all([c1_vol, c2_l, c3_l, c5_l]) and (room_hi >= 0.55)
+        must_s = all([c1_vol, c2_s, c3_s, c5_s]) and (room_lo >= 0.55)
         lh, sh = sum([c1_vol, c2_l, c3_l, c4_surge, c5_l, c6_l]), sum([c1_vol, c2_s, c3_s, c4_surge, c5_s, c6_s])
         direction = "LONG" if lh >= sh else "SHORT"
         hits = lh if direction == "LONG" else sh
-        core_ok = core_l if direction == "LONG" else core_s
+        safe_ok = (must_l and hits >= 5) if direction == "LONG" else (must_s and hits >= 5)
         sc = round((hits / 6.0) * 100.0, 1)
         r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
-        return {"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": core_ok, "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | CVD:{rec_cvd:+.0f}"}
+        return {"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": safe_ok, "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | CVD:{rec_cvd:+.0f}"}
     except Exception:
         return None
 
