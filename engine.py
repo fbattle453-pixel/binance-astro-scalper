@@ -79,7 +79,6 @@ def _eval_coin(c, bn_prices, btc_bull, btc_bear):
 
         e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
         e20_15, e25_1h = df15["close"].ewm(span=20).mean(), df1h["close"].ewm(span=25).mean()
-        # Require 1H EMA25 slope + price clearance of at least 0.15% past 1H EMA25 so we don't buy into 1H resistance
         c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h) * 1.0015) and (last_val(e25_1h) > float(e25_1h.iloc[-3])) and (not btc_bear)
         c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h) * 0.9985) and (last_val(e25_1h) < float(e25_1h.iloc[-3])) and (not btc_bull)
 
@@ -90,7 +89,6 @@ def _eval_coin(c, bn_prices, btc_bull, btc_bear):
         c3_l = brk_l and (0.0005 <= move_5m <= 0.0075) and near_hi
         c3_s = brk_s and (-0.0075 <= move_5m <= -0.0005) and near_lo
 
-        # Mandatory Volume Surge (>= 1.15x 1m average — never enter on 0.5x dead volume)
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
         c4_surge = (v1_now >= v1_avg * 1.15) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.00)
         c5_l = (rec_cvd > 0) and (rec_cvd >= prior_cvd) and (obi >= 0.85)
