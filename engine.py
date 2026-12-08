@@ -11,7 +11,9 @@ COINS = {
     "ETH", "BNB", "SOL", "XRP", "SUI", "NEAR", "LINK", "FET", "AVAX", "DOT",
     "ADA", "UNI", "ATOM", "TRX", "APT", "ARB", "OP", "INJ", "TIA", "LTC",
     "FIL", "RENDER", "SEI", "DOGE", "AAVE", "TAO", "ENA", "WLD", "ETC", "TON",
-    "CRV", "DYDX", "RUNE", "STX", "IMX", "GRT", "POL"
+    "CRV", "DYDX", "RUNE", "STX", "IMX", "GRT", "POL",
+    "LDO", "MKR", "SNX", "COMP", "PENDLE", "JUP", "ONDO", "1INCH",
+    "ALGO", "HBAR", "VET", "ICP", "KAS", "FTM", "MNT", "ZK", "AR", "THETA"
 }
 
 def last_val(s): return float(s.to_list().pop())
@@ -125,14 +127,14 @@ def run_market_scan(mode="Pure Technical"):
             pct = abs((p - op) / op) * 100.0 if op > 0 else 1.0
             if 0.05 <= p <= 1000.00 and vol >= 250_000 and pct <= 18.0:
                 cands.append({"base": base, "sym": f"{base}USDT", "vol": vol, "rank": pct * np.log10(max(vol, 10))})
-        cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:15]
+        cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:25]
     except Exception as e:
         return pd.DataFrame(), None, 0, f"Err: {e}"
 
     bn_prices = fetch_binance_prices()
     btc_bull, btc_bear = get_btc_bias()
     src_tag = "BN-Live" if bn_prices else "OKX-Live"
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=10) as ex:
         rows = [res for res in ex.map(lambda c: _eval_coin(c, bn_prices, btc_bull, btc_bear), cands) if res is not None]
 
     if not rows: return pd.DataFrame(), None, len(cands), f"No pairs scored ({src_tag})"
