@@ -77,7 +77,7 @@ def _eval_coin(c, bn_prices, btc_bull, btc_bear):
 
         tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
         atr_r = last_val(tr5.rolling(14).mean()) / price
-        c1_vol = (0.0028 <= atr_r <= 0.0105) and (((ba - bb) / okx_p) < 0.00025)
+        c1_vol = (0.0025 <= atr_r <= 0.0105) and (((ba - bb) / okx_p) < 0.00025)
 
         e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
         e20_15, e25_1h = df15["close"].ewm(span=20).mean(), df1h["close"].ewm(span=25).mean()
@@ -98,11 +98,11 @@ def _eval_coin(c, bn_prices, btc_bull, btc_bear):
 
         room_hi = ((float(df15["high"].tail(96).max()) - price) / price) * 100.0
         room_lo = ((price - float(df15["low"].tail(96).min())) / max(float(df15["low"].tail(96).min()), 1e-9)) * 100.0
-        c6_l = (oi_now >= oi_15m * 0.9990) and (fund < 0.0005) and (room_hi >= 0.75)
-        c6_s = (oi_now >= oi_15m * 0.9990) and (fund > -0.0005) and (room_lo >= 0.75)
+        c6_l = (oi_now >= oi_15m * 0.9990) and (fund < 0.0005) and (room_hi >= 0.60)
+        c6_s = (oi_now >= oi_15m * 0.9990) and (fund > -0.0005) and (room_lo >= 0.60)
 
-        must_l = all([c1_vol, c2_l, c3_l, c4_surge, c5_l]) and (room_hi >= 0.75)
-        must_s = all([c1_vol, c2_s, c3_s, c4_surge, c5_s]) and (room_lo >= 0.75)
+        must_l = all([c1_vol, c2_l, c3_l, c4_surge, c5_l]) and (room_hi >= 0.60)
+        must_s = all([c1_vol, c2_s, c3_s, c4_surge, c5_s]) and (room_lo >= 0.60)
         lh, sh = sum([c1_vol, c2_l, c3_l, c4_surge, c5_l, c6_l]), sum([c1_vol, c2_s, c3_s, c4_surge, c5_s, c6_s])
         direction = "LONG" if lh >= sh else "SHORT"
         hits = lh if direction == "LONG" else sh
@@ -141,10 +141,11 @@ def run_market_scan(mode="Pure Technical"):
     df = pd.DataFrame(rows).sort_values(["SAFE", "Total Score"], ascending=[False, False]).reset_index(drop=True)
     sig = None
     for b in df[df["SAFE"] == True].to_dict("records")[:1]:
-        ent, atr = float(b["Price"]), max(0.30, float(b["ATR %"]))
-        tp1_p = round(max(0.0045, min(0.0060, (atr * 1.35) / 100.0)), 4)
-        tp2_p = round(max(0.0075, min(0.0085, (atr * 2.10) / 100.0)), 4)
-        sl_p = round(max(0.0035, min(0.0048, tp1_p * 0.78)), 4)
+        ent, atr = float(b["Price"]), max(0.28, float(b["ATR %"]))
+        # Consecutive small-profit calibration: TP1 = 0.38%-0.45%, TP2 = 0.62%-0.68%, SL = 0.32%-0.38%
+        tp1_p = round(max(0.0038, min(0.0045, (atr * 1.15) / 100.0)), 4)
+        tp2_p = round(max(0.0062, min(0.0068, (atr * 1.75) / 100.0)), 4)
+        sl_p = round(max(0.0032, min(0.0038, tp1_p * 0.84)), 4)
         is_l = b["Direction"] == "LONG"
         c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
