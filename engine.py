@@ -27,7 +27,7 @@ def fetch_binance_prices():
         pass
     return {}
 
-def fetch_candles(base, bar="5m", limit=100):
+def fetch_candles(base, bar="5m", limit=110):
     r = requests.get(f"{OKX_API}/market/candles", params={"instId": f"{base}-USDT-SWAP", "bar": bar, "limit": str(limit)}, headers=HEADERS, timeout=4).json()
     rows = []
     for x in reversed(r.get("data", [])):
@@ -37,10 +37,14 @@ def fetch_candles(base, bar="5m", limit=100):
 
 def get_btc_bias():
     try:
-        btc15, eth15 = fetch_candles("BTC", "15m", 30), fetch_candles("ETH", "15m", 30)
-        bp, be20 = last_val(btc15["close"]), last_val(btc15["close"].ewm(span=20).mean())
-        ep, ee20 = last_val(eth15["close"]), last_val(eth15["close"].ewm(span=20).mean())
-        return (bp > be20 and ep > ee20), (bp < be20 and ep < ee20)
+        btc1h, eth1h = fetch_candles("BTC", "1H", 35), fetch_candles("ETH", "1H", 35)
+        bp, be25 = last_val(btc1h["close"]), last_val(btc1h["close"].ewm(span=25).mean())
+        ep, ee25 = last_val(eth1h["close"]), last_val(eth1h["close"].ewm(span=25).mean())
+        b_chg = (bp - float(btc1h["close"].iloc[-5])) / float(btc1h["close"].iloc[-5])
+        e_chg = (ep - float(eth1h["close"].iloc[-5])) / float(eth1h["close"].iloc[-5])
+        allow_long = (bp > be25) and (ep > ee25) and (b_chg > -0.004) and (e_chg > -0.005)
+        allow_short = (bp < be25) and (ep < ee25) and (b_chg < 0.004) and (e_chg < 0.005)
+        return allow_long, allow_short
     except Exception:
         return True, True
 
@@ -62,10 +66,10 @@ def fetch_micro(base):
         return bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, float(list(fr).pop().get("fundingRate") or 0)
     except Exception:
         return 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0
-def _eval_coin(c, bn_prices, btc_bull, btc_bear):
+def _eval_coin(c, bn_prices, allow_long, allow_short):
     try:
-        df1, df5, df15, df1h = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100), fetch_candles(c["base"], "1H", 50)
-        if len(df1) < 20 or len(df5) < 30 or len(df15) < 96 or len(df1h) < 30: return None
+        df1, df5, df15, df1h = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100), fetch_candles(c["base"], "1H", 105)
+        if len(df1) < 20 or len(df5) < 30 or len(df15) < 96 or len(df1h) < 100: return None
         okx_p, open5, high5, low5 = last_val(df1["close"]), last_val(df5["open"]), last_val(df5["high"]), last_val(df5["low"])
         bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, fund = fetch_micro(c["base"])
         price = bn_prices.get(c["sym"], okx_p)
@@ -80,9 +84,10 @@ def _eval_coin(c, bn_prices, btc_bull, btc_bear):
         c1_vol = (0.0025 <= atr_r <= 0.0105) and (((ba - bb) / okx_p) < 0.00025)
 
         e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
-        e20_15, e25_1h = df15["close"].ewm(span=20).mean(), df1h["close"].ewm(span=25).mean()
-        c2_l = (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h) * 1.0015) and (last_val(e25_1h) > float(e25_1h.iloc[-3])) and (not btc_bear)
-        c2_s = (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h) * 0.9985) and (last_val(e25_1h) < float(e25_1h.iloc[-3])) and (not btc_bull)
+        e20_15 = df15["close"].ewm(span=20).mean()
+        e25_1h, e99_1h = df1h["close"].ewm(span=25).mean(), df1h["close"].ewm(span=99).mean()
+        c2_l = allow_long and (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h) * 1.0015) and (last_val(e25_1h) > float(e25_1h.iloc[-3])) and (price > last_val(e99_1h))
+        c2_s = allow_short and (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h) * 0.9985) and (last_val(e25_1h) < float(e25_1h.iloc[-3])) and (price < last_val(e99_1h))
 
         move_5m, rng5 = (price - open5) / open5, max(high5 - low5, 1e-9)
         near_hi, near_lo = ((high5 - price) / rng5) <= 0.25, ((price - low5) / rng5) <= 0.25
@@ -132,17 +137,16 @@ def run_market_scan(mode="Pure Technical"):
         return pd.DataFrame(), None, 0, f"Err: {e}"
 
     bn_prices = fetch_binance_prices()
-    btc_bull, btc_bear = get_btc_bias()
+    allow_long, allow_short = get_btc_bias()
     src_tag = "BN-Live" if bn_prices else "OKX-Live"
     with ThreadPoolExecutor(max_workers=10) as ex:
-        rows = [res for res in ex.map(lambda c: _eval_coin(c, bn_prices, btc_bull, btc_bear), cands) if res is not None]
+        rows = [res for res in ex.map(lambda c: _eval_coin(c, bn_prices, allow_long, allow_short), cands) if res is not None]
 
     if not rows: return pd.DataFrame(), None, len(cands), f"No pairs scored ({src_tag})"
     df = pd.DataFrame(rows).sort_values(["SAFE", "Total Score"], ascending=[False, False]).reset_index(drop=True)
     sig = None
     for b in df[df["SAFE"] == True].to_dict("records")[:1]:
         ent, atr = float(b["Price"]), max(0.28, float(b["ATR %"]))
-        # Consecutive small-profit calibration: TP1 = 0.38%-0.45%, TP2 = 0.62%-0.68%, SL = 0.32%-0.38%
         tp1_p = round(max(0.0038, min(0.0045, (atr * 1.15) / 100.0)), 4)
         tp2_p = round(max(0.0062, min(0.0068, (atr * 1.75) / 100.0)), 4)
         sl_p = round(max(0.0032, min(0.0038, tp1_p * 0.84)), 4)
