@@ -172,5 +172,5 @@ if df_display is not None and not df_display.empty:
     st.dataframe(clean_df, use_container_width=True, hide_index=True)
 
 if st.session_state.scanner_running and not guard_locked:
-    time.sleep(20)
+    time.sleep(12)
     st.rerun()
