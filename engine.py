@@ -129,7 +129,6 @@ def _eval_coin(c, bn, mexc, allow_long, allow_short):
         c2_l = allow_long and (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-3]))
         c2_s = allow_short and (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-3]))
 
-        # Live 1m candle direction + strict <=15% wick rejection guard (blocks post-peak reversals like AVAX 5.774->5.743)
         move_5m, rng5, rng1 = (price - open5) / open5, max(high5 - low5, 1e-9), max(high1 - low1, 1e-9)
         near_hi = (((high5 - price) / rng5) <= 0.15) and (((high1 - price) / rng1) <= 0.20) and (price > open1) and (okx_p > open1)
         near_lo = (((price - low5) / rng5) <= 0.15) and (((price - low1) / rng1) <= 0.20) and (price < open1) and (okx_p < open1)
