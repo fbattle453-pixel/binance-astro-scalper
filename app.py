@@ -69,7 +69,7 @@ with c2:
         st.rerun()
 with c3:
     tg_ready = bool(get_secret("TELEGRAM_BOT_TOKEN") and get_secret("TELEGRAM_CHAT_ID"))
-    state_badge = "🟢 SCANNING (20s)" if st.session_state.scanner_running else "⏸️ STANDBY / FROZEN"
+    state_badge = "🟢 SCANNING (12s)" if st.session_state.scanner_running else "⏸️ STANDBY / FROZEN"
     st.markdown(f"**Status:** {state_badge} | **Mode:** Pure Technical | **Telegram:** {'✅ Connected' if tg_ready else '⚠️ Missing Secrets'}")
 with st.sidebar:
     st.header("🛡️ 20x Position Calculator")
