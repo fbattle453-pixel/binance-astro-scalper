@@ -122,26 +122,28 @@ def _eval_coin(c, bn, mexc, allow_long, allow_short):
 
         tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
         atr_r = last_val(tr5.rolling(14).mean()) / price
-        c1_vol = (0.0024 <= atr_r <= 0.0105) and (((ba - bb) / okx_p) < 0.00025)
+        c1_vol = (0.0022 <= atr_r <= 0.0105) and (((ba - bb) / okx_p) < 0.00025)
 
         e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
         e20_15, e25_1h = df15["close"].ewm(span=20).mean(), df1h["close"].ewm(span=25).mean()
         c2_l = allow_long and (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-3]))
         c2_s = allow_short and (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-3]))
 
-        # Live 1m candle direction + balanced 25%/30% wick cap (catches clean breakouts, still blocks post-peak reversals)
+        # Pattern A (Breakout) OR Pattern B (5m EMA9 Pullback Bounce) + Live 1m Confirmation
         move_5m, rng5, rng1 = (price - open5) / open5, max(high5 - low5, 1e-9), max(high1 - low1, 1e-9)
         near_hi = (((high5 - price) / rng5) <= 0.25) and (((high1 - price) / rng1) <= 0.30) and (price > open1) and (okx_p > open1)
         near_lo = (((price - low5) / rng5) <= 0.25) and (((price - low1) / rng1) <= 0.30) and (price < open1) and (okx_p < open1)
         brk_l = (price > float(df15["high"].iloc[-2])) or (price >= float(df1["high"].iloc[-7:-1].max()))
         brk_s = (price < float(df15["low"].iloc[-2])) or (price <= float(df1["low"].iloc[-7:-1].min()))
-        c3_l = brk_l and (0.0005 <= move_5m <= 0.0068) and near_hi
-        c3_s = brk_s and (-0.0068 <= move_5m <= -0.0005) and near_lo
+        pb_l = (min(low1, float(df1["low"].iloc[-2])) <= e9_5 * 1.0012) and (price > e9_5) and (price > open1)
+        pb_s = (max(high1, float(df1["high"].iloc[-2])) >= e9_5 * 0.9988) and (price < e9_5) and (price < open1)
+        c3_l = ((brk_l and near_hi) or pb_l) and (0.0002 <= move_5m <= 0.0068)
+        c3_s = ((brk_s and near_lo) or pb_s) and (-0.0068 <= move_5m <= -0.0002)
 
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
         c4_surge = (v1_now >= v1_avg * 1.15) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.00)
-        c5_l = (rec_cvd > 0) and (rec_cvd >= prior_cvd) and (obi >= 0.85)
-        c5_s = (rec_cvd < 0) and (rec_cvd <= prior_cvd) and (obi <= 1.20)
+        c5_l = (rec_cvd > 0) and (rec_cvd >= prior_cvd) and (obi >= 0.70)
+        c5_s = (rec_cvd < 0) and (rec_cvd <= prior_cvd) and (obi <= 1.40)
 
         room_hi = ((float(df15["high"].tail(96).max()) - price) / price) * 100.0
         room_lo = ((price - float(df15["low"].tail(96).min())) / max(float(df15["low"].tail(96).min()), 1e-9)) * 100.0
