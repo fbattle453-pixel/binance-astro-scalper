@@ -14,7 +14,9 @@ COINS = {
     "FIL", "RENDER", "SEI", "DOGE", "AAVE", "TAO", "ENA", "WLD", "ETC", "TON",
     "CRV", "DYDX", "RUNE", "STX", "IMX", "GRT", "POL",
     "LDO", "MKR", "SNX", "COMP", "PENDLE", "JUP", "ONDO", "1INCH",
-    "ALGO", "HBAR", "VET", "ICP", "KAS", "FTM", "MNT", "ZK", "AR", "THETA"
+    "ALGO", "HBAR", "VET", "ICP", "KAS", "FTM", "MNT", "ZK", "AR", "THETA",
+    "SUSHI", "BAL", "YFI", "KNC", "ZRX", "UMA", "RSR", "CVX", "ENS",
+    "EGLD", "FLOW", "XTZ", "KAVA", "CELO", "ONE", "QTUM", "IOTA", "ZIL", "ANKR", "CHZ"
 }
 
 def last_val(s): return float(s.to_list().pop())
@@ -165,13 +167,13 @@ def run_market_scan(mode="Pure Technical"):
         p, pct = d["price"], d["pct"]
         if 0.05 <= p <= 1000.00 and vol >= 1_000_000 and pct <= 18.0:
             cands.append({"base": base, "sym": f"{base}USDT", "vol": vol, "rank": pct * np.log10(max(vol, 10))})
-    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:25]
+    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:35]
     if not cands: return pd.DataFrame(), None, 0, "No active pairs across MEXC/OKX/Kraken"
 
     allow_long, allow_short = get_btc_bias()
     ex_list = [name for name, mp in [("BN", bn), ("MEXC", mexc), ("OKX", okx), ("KRK", krk)] if mp]
     src_tag = "+".join(ex_list) if ex_list else "Live"
-    with ThreadPoolExecutor(max_workers=10) as ex:
+    with ThreadPoolExecutor(max_workers=14) as ex:
         rows = [res for res in ex.map(lambda c: _eval_coin(c, bn, mexc, allow_long, allow_short), cands) if res is not None]
 
     if not rows: return pd.DataFrame(), None, len(cands), f"No pairs scored ({src_tag})"
