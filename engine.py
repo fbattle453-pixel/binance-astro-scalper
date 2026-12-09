@@ -77,12 +77,13 @@ def fetch_candles(base, bar="5m", limit=110):
         return pd.DataFrame()
 def get_btc_bias():
     try:
-        btc1h, eth1h = fetch_candles("BTC", "1H", 35), fetch_candles("ETH", "1H", 35)
-        bp, be25 = last_val(btc1h["close"]), last_val(btc1h["close"].ewm(span=25).mean())
-        ep, ee25 = last_val(eth1h["close"]), last_val(eth1h["close"].ewm(span=25).mean())
-        b_chg = (bp - float(btc1h["close"].iloc[-5])) / float(btc1h["close"].iloc[-5])
-        e_chg = (ep - float(eth1h["close"].iloc[-5])) / float(eth1h["close"].iloc[-5])
-        return (bp > be25) and (ep > ee25) and (b_chg > -0.004) and (e_chg > -0.005), (bp < be25) and (ep < ee25) and (b_chg < 0.004) and (e_chg < 0.005)
+        btc15 = fetch_candles("BTC", "15m", 35)
+        bp, be20 = last_val(btc15["close"]), last_val(btc15["close"].ewm(span=20).mean())
+        b_chg = (bp - float(btc15["close"].iloc[-8])) / float(btc15["close"].iloc[-8])
+        # Block altcoin LONGs only if BTC is actively dumping, and SHORTs only if BTC is actively pumping
+        allow_long = (bp >= be20 * 0.9985) and (b_chg > -0.0045)
+        allow_short = (bp <= be20 * 1.0015) and (b_chg < 0.0045)
+        return allow_long, allow_short
     except Exception:
         return True, True
 
@@ -107,8 +108,8 @@ def fetch_micro(base):
 
 def _eval_coin(c, bn, mexc, allow_long, allow_short):
     try:
-        df1, df5, df15, df1h = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100), fetch_candles(c["base"], "1H", 105)
-        if len(df1) < 20 or len(df5) < 30 or len(df15) < 96 or len(df1h) < 100: return None
+        df1, df5, df15, df1h = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100), fetch_candles(c["base"], "1H", 50)
+        if len(df1) < 20 or len(df5) < 30 or len(df15) < 96 or len(df1h) < 35: return None
         okx_p, open5, high5, low5 = last_val(df1["close"]), last_val(df5["open"]), last_val(df5["high"]), last_val(df5["low"])
         bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, fund = fetch_micro(c["base"])
         mexc_p = mexc.get(c["base"], {}).get("price", 0.0)
@@ -121,19 +122,19 @@ def _eval_coin(c, bn, mexc, allow_long, allow_short):
 
         tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
         atr_r = last_val(tr5.rolling(14).mean()) / price
-        c1_vol = (0.0025 <= atr_r <= 0.0105) and (((ba - bb) / okx_p) < 0.00025)
+        c1_vol = (0.0024 <= atr_r <= 0.0105) and (((ba - bb) / okx_p) < 0.00025)
 
         e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
-        e20_15, e25_1h, e99_1h = df15["close"].ewm(span=20).mean(), df1h["close"].ewm(span=25).mean(), df1h["close"].ewm(span=99).mean()
-        c2_l = allow_long and (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h) * 1.0015) and (last_val(e25_1h) > float(e25_1h.iloc[-3])) and (price > last_val(e99_1h))
-        c2_s = allow_short and (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h) * 0.9985) and (last_val(e25_1h) < float(e25_1h.iloc[-3])) and (price < last_val(e99_1h))
+        e20_15, e25_1h = df15["close"].ewm(span=20).mean(), df1h["close"].ewm(span=25).mean()
+        c2_l = allow_long and (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-3]))
+        c2_s = allow_short and (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-3]))
 
         move_5m, rng5 = (price - open5) / open5, max(high5 - low5, 1e-9)
-        near_hi, near_lo = ((high5 - price) / rng5) <= 0.25, ((price - low5) / rng5) <= 0.25
-        brk_l = (price > float(df15["high"].iloc[-2])) or (price >= float(df1["high"].iloc[-9:-1].max()))
-        brk_s = (price < float(df15["low"].iloc[-2])) or (price <= float(df1["low"].iloc[-9:-1].min()))
-        c3_l = brk_l and (0.0005 <= move_5m <= 0.0075) and near_hi
-        c3_s = brk_s and (-0.0075 <= move_5m <= -0.0005) and near_lo
+        near_hi, near_lo = ((high5 - price) / rng5) <= 0.38, ((price - low5) / rng5) <= 0.38
+        brk_l = (price > float(df15["high"].iloc[-2])) or (price >= float(df1["high"].iloc[-7:-1].max()))
+        brk_s = (price < float(df15["low"].iloc[-2])) or (price <= float(df1["low"].iloc[-7:-1].min()))
+        c3_l = brk_l and (0.0004 <= move_5m <= 0.0075) and near_hi
+        c3_s = brk_s and (-0.0075 <= move_5m <= -0.0004) and near_lo
 
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
         c4_surge = (v1_now >= v1_avg * 1.15) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.00)
@@ -167,13 +168,13 @@ def run_market_scan(mode="Pure Technical"):
         p, pct = d["price"], d["pct"]
         if 0.05 <= p <= 1000.00 and vol >= 1_000_000 and pct <= 18.0:
             cands.append({"base": base, "sym": f"{base}USDT", "vol": vol, "rank": pct * np.log10(max(vol, 10))})
-    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:35]
+    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:45]
     if not cands: return pd.DataFrame(), None, 0, "No active pairs across MEXC/OKX/Kraken"
 
     allow_long, allow_short = get_btc_bias()
     ex_list = [name for name, mp in [("BN", bn), ("MEXC", mexc), ("OKX", okx), ("KRK", krk)] if mp]
     src_tag = "+".join(ex_list) if ex_list else "Live"
-    with ThreadPoolExecutor(max_workers=14) as ex:
+    with ThreadPoolExecutor(max_workers=16) as ex:
         rows = [res for res in ex.map(lambda c: _eval_coin(c, bn, mexc, allow_long, allow_short), cands) if res is not None]
 
     if not rows: return pd.DataFrame(), None, len(cands), f"No pairs scored ({src_tag})"
