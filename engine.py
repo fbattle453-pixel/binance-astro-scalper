@@ -80,7 +80,6 @@ def get_btc_bias():
         btc15 = fetch_candles("BTC", "15m", 35)
         bp, be20 = last_val(btc15["close"]), last_val(btc15["close"].ewm(span=20).mean())
         b_chg = (bp - float(btc15["close"].iloc[-8])) / float(btc15["close"].iloc[-8])
-        # Block altcoin LONGs only if BTC is actively dumping, and SHORTs only if BTC is actively pumping
         allow_long = (bp >= be20 * 0.9985) and (b_chg > -0.0045)
         allow_short = (bp <= be20 * 1.0015) and (b_chg < 0.0045)
         return allow_long, allow_short
@@ -110,14 +109,15 @@ def _eval_coin(c, bn, mexc, allow_long, allow_short):
     try:
         df1, df5, df15, df1h = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100), fetch_candles(c["base"], "1H", 50)
         if len(df1) < 20 or len(df5) < 30 or len(df15) < 96 or len(df1h) < 35: return None
-        okx_p, open5, high5, low5 = last_val(df1["close"]), last_val(df5["open"]), last_val(df5["high"]), last_val(df5["low"])
+        okx_p, open1, high1, low1 = last_val(df1["close"]), last_val(df1["open"]), last_val(df1["high"]), last_val(df1["low"])
+        open5, high5, low5 = last_val(df5["open"]), last_val(df5["high"]), last_val(df5["low"])
         bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, fund = fetch_micro(c["base"])
         mexc_p = mexc.get(c["base"], {}).get("price", 0.0)
         price = bn.get(c["sym"]) or (mexc_p if mexc_p > 0 else okx_p)
         if price <= 0 or bb <= 0: return None
 
         max_1m_jump = float(((df1["high"].tail(10) - df1["low"].tail(10)) / df1["low"].tail(10)).max())
-        curr_1m_jump = abs(price - last_val(df1["open"])) / last_val(df1["open"])
+        curr_1m_jump = abs(price - open1) / open1
         if max_1m_jump > 0.0095 or curr_1m_jump > 0.0055: return None
 
         tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
@@ -129,12 +129,14 @@ def _eval_coin(c, bn, mexc, allow_long, allow_short):
         c2_l = allow_long and (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-3]))
         c2_s = allow_short and (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-3]))
 
-        move_5m, rng5 = (price - open5) / open5, max(high5 - low5, 1e-9)
-        near_hi, near_lo = ((high5 - price) / rng5) <= 0.38, ((price - low5) / rng5) <= 0.38
+        # Live 1m candle direction + strict <=15% wick rejection guard (blocks post-peak reversals like AVAX 5.774->5.743)
+        move_5m, rng5, rng1 = (price - open5) / open5, max(high5 - low5, 1e-9), max(high1 - low1, 1e-9)
+        near_hi = (((high5 - price) / rng5) <= 0.15) and (((high1 - price) / rng1) <= 0.20) and (price > open1) and (okx_p > open1)
+        near_lo = (((price - low5) / rng5) <= 0.15) and (((price - low1) / rng1) <= 0.20) and (price < open1) and (okx_p < open1)
         brk_l = (price > float(df15["high"].iloc[-2])) or (price >= float(df1["high"].iloc[-7:-1].max()))
         brk_s = (price < float(df15["low"].iloc[-2])) or (price <= float(df1["low"].iloc[-7:-1].min()))
-        c3_l = brk_l and (0.0004 <= move_5m <= 0.0075) and near_hi
-        c3_s = brk_s and (-0.0075 <= move_5m <= -0.0004) and near_lo
+        c3_l = brk_l and (0.0005 <= move_5m <= 0.0065) and near_hi
+        c3_s = brk_s and (-0.0065 <= move_5m <= -0.0005) and near_lo
 
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
         c4_surge = (v1_now >= v1_avg * 1.15) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.00)
