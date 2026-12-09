@@ -1,4 +1,4 @@
-import requests, pandas as pd, numpy as np, pytz
+import requests, pandas as pd, numpy as np, pytz, time
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
@@ -45,7 +45,9 @@ def fetch_dynamic_universe():
                 base = inst.replace("-USDT-SWAP", "")
                 if base not in EXCLUDE and not base.startswith("1000"):
                     p, op = float(t.get("last") or 0), float(t.get("open24h") or 0)
-                    okx[base] = {"price": p, "vol": float(t.get("volCcy24h") or 0) * p, "pct": abs((p - op) / op) * 100.0 if op > 0 else 1.0}
+                    bb, ba = float(t.get("bidPx") or p), float(t.get("askPx") or p)
+                    bsz, asz = float(t.get("bidSz") or 1), float(t.get("askSz") or 1)
+                    okx[base] = {"price": p, "vol": float(t.get("volCcy24h") or 0) * p, "pct": abs((p - op) / op) * 100.0 if op > 0 else 1.0, "bb": bb, "ba": ba, "obi": bsz / max(asz, 1e-9)}
     except Exception: pass
     return bn_px, mexc, okx
 
@@ -66,49 +68,38 @@ def fetch_candles(base, bar="5m", limit=100):
         return pd.DataFrame()
 def get_btc_regime():
     try:
-        btc15 = fetch_candles("BTC", "15m", 100)
+        btc15 = fetch_candles("BTC", "15m", 40)
         bp, be20 = last_val(btc15["close"]), last_val(btc15["close"].ewm(span=20).mean())
-        chg_1h = (bp - float(btc15["close"].iloc[-5])) / float(btc15["close"].iloc[-5])
-        chg_24h = (bp - float(btc15["close"].iloc[-96])) / float(btc15["close"].iloc[-96])
-        allow_l = (bp >= be20 * 0.9985) and (chg_1h > -0.004) and (chg_24h > -0.015)
-        allow_s = (bp <= be20 * 1.0015) and (chg_1h < 0.004) and (chg_24h < 0.015)
+        chg_2h = (bp - float(btc15["close"].iloc[-8])) / float(btc15["close"].iloc[-8])
+        allow_l = (bp >= be20 * 0.9985) and (chg_2h > -0.006)
+        allow_s = (bp <= be20 * 1.0015) and (chg_2h < 0.006)
         return allow_l, allow_s
     except Exception:
         return True, True
 
-def fetch_book_flow(base):
+def _eval_trend_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
     try:
-        bk = requests.get(f"{OKX_API}/market/books", params={"instId": f"{base}-USDT-SWAP", "sz": "5"}, headers=HEADERS, timeout=3).json()
-        book = list(bk.get("data", [])).pop()
-        bids, asks = book.get("bids", []), book.get("asks", [])
-        bb, ba = float(next(iter(list(bids).pop(0)))), float(next(iter(list(asks).pop(0))))
-        obi = sum(float(list(b).pop(1)) for b in bids) / max(sum(float(list(a).pop(1)) for a in asks), 1e-9)
-        trd = requests.get(f"{OKX_API}/market/trades", params={"instId": f"{base}-USDT-SWAP", "limit": "60"}, headers=HEADERS, timeout=3).json()
-        cvd = sum(float(t.get("sz") or 0) * (1.0 if t.get("side") == "buy" else -1.0) for t in trd.get("data", []))
-        return bb, ba, obi, cvd
-    except Exception:
-        return 0.0, 0.0, 1.0, 0.0
-
-def _eval_trend_scalp(c, bn_px, mexc, allow_l, allow_s):
-    try:
+        time.sleep(0.04)
         df1, df5, df15, df1h = fetch_candles(c["base"], "1m", 25), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100), fetch_candles(c["base"], "1H", 30)
         if len(df1) < 20 or len(df5) < 40 or len(df15) < 96 or len(df1h) < 25: return None
         okx_p, open1, high1, low1 = last_val(df1["close"]), last_val(df1["open"]), last_val(df1["high"]), last_val(df1["low"])
         open5, high5, low5 = last_val(df5["open"]), last_val(df5["high"]), last_val(df5["low"])
         open1h = last_val(df1h["open"])
-        bb, ba, obi, cvd = fetch_book_flow(c["base"])
+
+        od = okx.get(c["base"], {})
+        bb, ba, obi = od.get("bb", okx_p), od.get("ba", okx_p), od.get("obi", 1.0)
         mexc_p = mexc.get(c["base"], {}).get("price", 0.0)
         price = bn_px.get(c["sym"]) or (mexc_p if mexc_p > 0 else okx_p)
-        if price <= 0 or bb <= 0: return None
+        if price <= 0: return None
 
-        # 1. Anti-Spike & Tight Spread Guard
+        cvd = float(((df1["close"] - df1["open"]).apply(np.sign) * df1["volume"]).tail(5).sum())
+
         max_jump = float(((df1["high"].tail(8) - df1["low"].tail(8)) / df1["low"].tail(8)).max())
-        if max_jump > 0.0085 or ((ba - bb) / okx_p) > 0.0003: return None
+        if max_jump > 0.0085 or ((ba - bb) / max(okx_p, 1e-9)) > 0.0004: return None
         tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
         atr_pct = (last_val(tr5.rolling(14).mean()) / price) * 100.0
         g1_vol = 0.22 <= atr_pct <= 1.05
 
-        # 2. Strict Trend Stack: 1H Candle Color + 5m EMA9/EMA21 + 15m EMA20 + VWAP + Anti-Climax RSI
         tp5 = (df5["high"] + df5["low"] + df5["close"]) / 3.0
         vwap = float((tp5 * df5["volume"]).tail(36).sum() / max(df5["volume"].tail(36).sum(), 1e-9))
         e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
@@ -118,7 +109,6 @@ def _eval_trend_scalp(c, bn_px, mexc, allow_l, allow_s):
         g2_l = allow_l and (price > open1h) and (price > vwap) and (price > e9_5 > e21_5) and (price > e20_val) and (45.0 <= rsi5 <= 65.0) and ((price - e20_val)/e20_val <= 0.0055)
         g2_s = allow_s and (price < open1h) and (price < vwap) and (price < e9_5 < e21_5) and (price < e20_val) and (35.0 <= rsi5 <= 55.0) and ((e20_val - price)/e20_val <= 0.0055)
 
-        # 3. Trend-Continuation Trigger: Fresh 5m Breakout OR 5m EMA9 Pullback Bounce (NO falling-knife catching!)
         rng1, move_5m = max(high1 - low1, 1e-9), (price - open5) / open5
         brk_l = (price > float(df1["high"].iloc[-6:-1].max())) and ((price - open1)/rng1 >= 0.45)
         brk_s = (price < float(df1["low"].iloc[-6:-1].min())) and ((open1 - price)/rng1 >= 0.45)
@@ -127,7 +117,6 @@ def _eval_trend_scalp(c, bn_px, mexc, allow_l, allow_s):
         g3_l = (brk_l or pb_l) and (0.0004 <= move_5m <= 0.0042)
         g3_s = (brk_s or pb_s) and (-0.0042 <= move_5m <= -0.0004)
 
-        # 4. Volume Confirmation + Live Taker CVD + 0.85% 24h Room
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-18:-2].mean())
         vol_x = v1_now / max(v1_avg, 1e-9)
         room_hi = ((float(df15["high"].tail(96).max()) - price) / price) * 100.0
@@ -154,13 +143,13 @@ def run_market_scan(mode="Pure Technical"):
         p, pct = mexc[base]["price"], mexc[base]["pct"]
         if 0.02 <= p <= 1000.00 and vol >= 5_000_000 and pct <= 18.0:
             cands.append({"base": base, "sym": f"{base}USDT", "vol": vol, "rank": pct * np.log10(max(vol, 10))})
-    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:50]
+    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:40]
     if not cands: return pd.DataFrame(), None, 0, "No liquid pairs found"
 
     allow_l, allow_s = get_btc_regime()
     src = "+".join([k for k, v in [("BN", bn_px), ("MEXC", mexc), ("OKX", okx)] if v]) or "Live"
-    with ThreadPoolExecutor(max_workers=18) as ex:
-        rows = [res for res in ex.map(lambda c: _eval_trend_scalp(c, bn_px, mexc, allow_l, allow_s), cands) if res is not None]
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        rows = [res for res in ex.map(lambda c: _eval_trend_scalp(c, bn_px, mexc, okx, allow_l, allow_s), cands) if res is not None]
 
     if not rows: return pd.DataFrame(), None, len(cands), f"No pairs scored ({src})"
     df = pd.DataFrame(rows).sort_values(["SAFE", "Total Score"], ascending=[False, False]).reset_index(drop=True)
