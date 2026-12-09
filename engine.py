@@ -7,6 +7,7 @@ KRAKEN_API = PROTO + chr(46).join(["futures", "kraken", "com"]) + "/derivatives/
 OKX_API = PROTO + chr(46).join(["www", "okx", "com"]) + "/api/v5"
 MEXC_API = PROTO + chr(46).join(["contract", "mexc", "com"]) + "/api/v1/contract"
 BN_FAPI = PROTO + chr(46).join(["fapi", "binance", "com"]) + "/fapi/v1"
+BN_SPOT = PROTO + chr(46).join(["api", "binance", "com"]) + "/api/v3"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 COINS = {
     "ETH", "BNB", "SOL", "XRP", "SUI", "NEAR", "LINK", "FET", "AVAX", "DOT",
@@ -21,13 +22,22 @@ COINS = {
 
 def last_val(s): return float(s.to_list().pop())
 
+def calc_rsi(series, period=14):
+    delta = series.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1/period, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1/period, adjust=False).mean()
+    rs = gain / loss.replace(0, 1e-9)
+    return float((100.0 - (100.0 / (1.0 + rs))).iloc[-1])
+
 def fetch_multi_tickers():
     bn, mexc, okx, krk = {}, {}, {}, {}
-    try:
-        r = requests.get(f"{BN_FAPI}/ticker/price", headers=HEADERS, timeout=2.5)
-        if r.status_code == 200:
-            bn = {x["symbol"]: float(x["price"]) for x in r.json() if x.get("symbol", "").endswith("USDT")}
-    except Exception: pass
+    for url in [f"{BN_FAPI}/ticker/price", f"{BN_SPOT}/ticker/price"]:
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=2.5)
+            if r.status_code == 200:
+                bn = {x["symbol"]: float(x["price"]) for x in r.json() if x.get("symbol", "").endswith("USDT")}
+                if bn: break
+        except Exception: pass
     try:
         r = requests.get(f"{MEXC_API}/ticker", headers=HEADERS, timeout=4).json()
         for t in r.get("data", []):
@@ -80,9 +90,7 @@ def get_btc_bias():
         btc15 = fetch_candles("BTC", "15m", 35)
         bp, be20 = last_val(btc15["close"]), last_val(btc15["close"].ewm(span=20).mean())
         b_chg = (bp - float(btc15["close"].iloc[-8])) / float(btc15["close"].iloc[-8])
-        allow_long = (bp >= be20 * 0.9985) and (b_chg > -0.0045)
-        allow_short = (bp <= be20 * 1.0015) and (b_chg < 0.0045)
-        return allow_long, allow_short
+        return (bp >= be20 * 0.9985) and (b_chg > -0.0045), (bp <= be20 * 1.0015) and (b_chg < 0.0045)
     except Exception:
         return True, True
 
@@ -126,10 +134,16 @@ def _eval_coin(c, bn, mexc, allow_long, allow_short):
 
         e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
         e20_15, e25_1h = df15["close"].ewm(span=20).mean(), df1h["close"].ewm(span=25).mean()
-        c2_l = allow_long and (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-3]))
-        c2_s = allow_short and (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-3]))
+        e20_val = last_val(e20_15)
+        rsi5, rsi15 = calc_rsi(df5["close"], 14), calc_rsi(df15["close"], 14)
 
-        # Pattern A (Breakout) OR Pattern B (5m EMA9 Pullback Bounce) + Live 1m Confirmation
+        # Anti-Climax Guard: block buying overbought tops (RSI > 68 or >0.65% stretched above 15m EMA20)
+        not_overbought = (rsi5 <= 68.0) and (rsi15 <= 68.0) and ((price - e20_val) / e20_val <= 0.0065)
+        not_oversold = (rsi5 >= 32.0) and (rsi15 >= 32.0) and ((e20_val - price) / e20_val <= 0.0065)
+
+        c2_l = allow_long and not_overbought and (price > e9_5 > e21_5) and (e20_val > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-3]))
+        c2_s = allow_short and not_oversold and (price < e9_5 < e21_5) and (e20_val < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-3]))
+
         move_5m, rng5, rng1 = (price - open5) / open5, max(high5 - low5, 1e-9), max(high1 - low1, 1e-9)
         near_hi = (((high5 - price) / rng5) <= 0.25) and (((high1 - price) / rng1) <= 0.30) and (price > open1) and (okx_p > open1)
         near_lo = (((price - low5) / rng5) <= 0.25) and (((price - low1) / rng1) <= 0.30) and (price < open1) and (okx_p < open1)
@@ -137,28 +151,29 @@ def _eval_coin(c, bn, mexc, allow_long, allow_short):
         brk_s = (price < float(df15["low"].iloc[-2])) or (price <= float(df1["low"].iloc[-7:-1].min()))
         pb_l = (min(low1, float(df1["low"].iloc[-2])) <= e9_5 * 1.0012) and (price > e9_5) and (price > open1)
         pb_s = (max(high1, float(df1["high"].iloc[-2])) >= e9_5 * 0.9988) and (price < e9_5) and (price < open1)
-        c3_l = ((brk_l and near_hi) or pb_l) and (0.0002 <= move_5m <= 0.0068)
-        c3_s = ((brk_s and near_lo) or pb_s) and (-0.0068 <= move_5m <= -0.0002)
+        c3_l = ((brk_l and near_hi) or pb_l) and (0.0002 <= move_5m <= 0.0060)
+        c3_s = ((brk_s and near_lo) or pb_s) and (-0.0060 <= move_5m <= -0.0002)
 
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
         c4_surge = (v1_now >= v1_avg * 1.15) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.00)
         c5_l = (rec_cvd > 0) and (rec_cvd >= prior_cvd) and (obi >= 0.70)
         c5_s = (rec_cvd < 0) and (rec_cvd <= prior_cvd) and (obi <= 1.40)
 
+        # Require >= 1.20% clear room from 24h High/Low so TP1 never collides with double-top resistance
         room_hi = ((float(df15["high"].tail(96).max()) - price) / price) * 100.0
         room_lo = ((price - float(df15["low"].tail(96).min())) / max(float(df15["low"].tail(96).min()), 1e-9)) * 100.0
-        c6_l = (oi_now >= oi_15m * 0.9990) and (fund < 0.0005) and (room_hi >= 0.60)
-        c6_s = (oi_now >= oi_15m * 0.9990) and (fund > -0.0005) and (room_lo >= 0.60)
+        c6_l = (oi_now >= oi_15m * 0.9990) and (fund < 0.0005) and (room_hi >= 1.20)
+        c6_s = (oi_now >= oi_15m * 0.9990) and (fund > -0.0005) and (room_lo >= 1.20)
 
-        must_l = all([c1_vol, c2_l, c3_l, c4_surge, c5_l]) and (room_hi >= 0.60)
-        must_s = all([c1_vol, c2_s, c3_s, c4_surge, c5_s]) and (room_lo >= 0.60)
+        must_l = all([c1_vol, c2_l, c3_l, c4_surge, c5_l]) and (room_hi >= 1.20)
+        must_s = all([c1_vol, c2_s, c3_s, c4_surge, c5_s]) and (room_lo >= 1.20)
         lh, sh = sum([c1_vol, c2_l, c3_l, c4_surge, c5_l, c6_l]), sum([c1_vol, c2_s, c3_s, c4_surge, c5_s, c6_s])
         direction = "LONG" if lh >= sh else "SHORT"
         hits = lh if direction == "LONG" else sh
         safe_ok = must_l if direction == "LONG" else must_s
         sc = round((hits / 6.0) * 100.0, 1)
         r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
-        return {"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": safe_ok, "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | CVD:{rec_cvd:+.0f}"}
+        return {"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_r * 100.0, 2), "OB Ratio": round(obi, 2), "Funding %": round(fund * 100.0, 4), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": safe_ok, "ATR %": atr_r * 100.0, "Astro Note": f"Gates:{hits}/6 | RSI:{rsi5:.0f} | {r_txt} | VolX:{v1_now/max(v1_avg,1e-9):.1f}x | CVD:{rec_cvd:+.0f}"}
     except Exception:
         return None
 
