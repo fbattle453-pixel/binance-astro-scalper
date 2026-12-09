@@ -9,7 +9,6 @@ OKX_API = PROTO + chr(46).join(["www", "okx", "com"]) + "/api/v5"
 MEXC_API = PROTO + chr(46).join(["contract", "mexc", "com"]) + "/api/v1/contract"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-# Exclude hyper-erratic micro-memes & stablecoins while dynamically scanning ALL liquid USDT swaps
 EXCLUDE = {"USDC", "FDUSD", "TUSD", "USDE", "DAI", "BUSD", "1000PEPE", "1000SHIB", "1000BONK", "1000FLOKI", "1000LUNC", "BOME", "MEME", "TURBO", "NEIRO"}
 
 def last_val(s): return float(s.to_list().pop())
@@ -67,10 +66,13 @@ def fetch_candles(base, bar="5m", limit=100):
         return pd.DataFrame()
 def get_btc_regime():
     try:
-        btc = fetch_candles("BTC", "5m", 30)
-        bp, be20 = last_val(btc["close"]), last_val(btc["close"].ewm(span=20).mean())
-        chg = (bp - float(btc["close"].iloc[-6])) / float(btc["close"].iloc[-6])
-        return (bp >= be20 * 0.9985 and chg > -0.0045), (bp <= be20 * 1.0015 and chg < 0.0045)
+        btc15 = fetch_candles("BTC", "15m", 100)
+        bp, be20 = last_val(btc15["close"]), last_val(btc15["close"].ewm(span=20).mean())
+        chg_1h = (bp - float(btc15["close"].iloc[-5])) / float(btc15["close"].iloc[-5])
+        chg_24h = (bp - float(btc15["close"].iloc[-96])) / float(btc15["close"].iloc[-96])
+        allow_l = (bp >= be20 * 0.9985) and (chg_1h > -0.004) and (chg_24h > -0.015)
+        allow_s = (bp <= be20 * 1.0015) and (chg_1h < 0.004) and (chg_24h < 0.015)
+        return allow_l, allow_s
     except Exception:
         return True, True
 
@@ -98,7 +100,6 @@ def _eval_247(c, bn_px, mexc, allow_l, allow_s):
         price = bn_px.get(c["sym"]) or (mexc_p if mexc_p > 0 else okx_p)
         if price <= 0 or bb <= 0: return None
 
-        # 1. Liquidity, Tight Spread & Anti-Spike Guard
         max_jump = float(((df1["high"].tail(8) - df1["low"].tail(8)) / df1["low"].tail(8)).max())
         if max_jump > 0.0085 or ((ba - bb) / okx_p) > 0.0003: return None
         tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
@@ -108,7 +109,7 @@ def _eval_247(c, bn_px, mexc, allow_l, allow_s):
         tp5 = (df5["high"] + df5["low"] + df5["close"]) / 3.0
         vwap = float((tp5 * df5["volume"]).tail(36).sum() / max(df5["volume"].tail(36).sum(), 1e-9))
         e20_15 = df15["close"].ewm(span=20).mean()
-        e20_val, rsi5 = last_val(e20_15), calc_rsi(df5["close"], 14)
+        e20_val, e20_prev, rsi5 = last_val(e20_15), float(e20_15.iloc[-4]), calc_rsi(df5["close"], 14)
         bb_mid = df5["close"].rolling(20).mean()
         bb_std = df5["close"].rolling(20).std()
         bb_up, bb_lo = last_val(bb_mid + 2.0 * bb_std), last_val(bb_mid - 2.0 * bb_std)
@@ -119,17 +120,14 @@ def _eval_247(c, bn_px, mexc, allow_l, allow_s):
         room_hi = ((float(df15["high"].tail(96).max()) - price) / price) * 100.0
         room_lo = ((price - float(df15["low"].tail(96).min())) / max(float(df15["low"].tail(96).min()), 1e-9)) * 100.0
 
-        # MODE A: Impulse Breakout (Active Trends)
         imp_l = allow_l and (price > vwap) and (price > e20_val) and (45.0 <= rsi5 <= 65.0) and ((price - e20_val)/e20_val <= 0.0055) and (price > float(df1["high"].iloc[-6:-1].max())) and ((price - open1)/rng1 >= 0.50) and (0.0006 <= move_5m <= 0.0040) and (vol_x >= 1.40) and (cvd > 0) and (room_hi >= 0.90)
         imp_s = allow_s and (price < vwap) and (price < e20_val) and (35.0 <= rsi5 <= 55.0) and ((e20_val - price)/e20_val <= 0.0055) and (price < float(df1["low"].iloc[-6:-1].min())) and ((open1 - price)/rng1 >= 0.50) and (-0.0040 <= move_5m <= -0.0006) and (vol_x >= 1.40) and (cvd < 0) and (room_lo >= 0.90)
 
-        # MODE B: Bollinger + VWAP Snap-Back (24/7 Quiet/Range Hours)
-        snap_l = allow_l and (min(low5, low1) <= bb_lo * 1.001) and (28.0 <= rsi5 <= 42.0) and (price > open1) and (okx_p > open1) and (cvd > 0) and (obi >= 1.15) and (room_hi >= 0.80)
-        snap_s = allow_s and (max(high5, high1) >= bb_up * 0.999) and (58.0 <= rsi5 <= 72.0) and (price < open1) and (okx_p < open1) and (cvd < 0) and (obi <= 0.85) and (room_lo >= 0.80)
+        snap_l = allow_l and (e20_val >= e20_prev) and (min(low5, low1) <= bb_lo * 1.001) and (28.0 <= rsi5 <= 42.0) and (price > open1) and (okx_p > open1) and (cvd > 0) and (obi >= 1.15) and (room_hi >= 0.80)
+        snap_s = allow_s and (e20_val <= e20_prev) and (max(high5, high1) >= bb_up * 0.999) and (58.0 <= rsi5 <= 72.0) and (price < open1) and (okx_p < open1) and (cvd < 0) and (obi <= 0.85) and (room_lo >= 0.80)
 
-        # Score breakdown for live dashboard visibility
-        g2_l = allow_l and ((price > vwap and 45.0 <= rsi5 <= 65.0) or (28.0 <= rsi5 <= 42.0))
-        g2_s = allow_s and ((price < vwap and 35.0 <= rsi5 <= 55.0) or (58.0 <= rsi5 <= 72.0))
+        g2_l = allow_l and ((price > vwap and 45.0 <= rsi5 <= 65.0) or (e20_val >= e20_prev and 28.0 <= rsi5 <= 42.0))
+        g2_s = allow_s and ((price < vwap and 35.0 <= rsi5 <= 55.0) or (e20_val <= e20_prev and 58.0 <= rsi5 <= 72.0))
         g3_l = (price > open1) and (okx_p > open1) and (cvd > 0)
         g3_s = (price < open1) and (okx_p < open1) and (cvd < 0)
         g4_l = (room_hi >= 0.80) and (vol_x >= 1.15 or obi >= 1.15)
@@ -168,9 +166,9 @@ def run_market_scan(mode="Pure Technical"):
     sig = None
     for b in df[df["SAFE"] == True].to_dict("records")[:1]:
         ent, atr = float(b["Price"]), max(0.26, float(b["ATR %"]))
-        tp1_p = round(max(0.0036, min(0.0044, (atr * 1.15) / 100.0)), 4)
-        tp2_p = round(max(0.0060, min(0.0066, (atr * 1.75) / 100.0)), 4)
-        sl_p = round(max(0.0030, min(0.0036, tp1_p * 0.84)), 4)
+        tp1_p = round(max(0.0034, min(0.0040, (atr * 1.05) / 100.0)), 4)
+        tp2_p = round(max(0.0058, min(0.0064, (atr * 1.65) / 100.0)), 4)
+        sl_p = round(max(0.0030, min(0.0036, tp1_p * 0.88)), 4)
         is_l = b["Direction"] == "LONG"
         c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
