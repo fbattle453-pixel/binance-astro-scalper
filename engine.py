@@ -9,16 +9,8 @@ OKX_API = PROTO + chr(46).join(["www", "okx", "com"]) + "/api/v5"
 MEXC_API = PROTO + chr(46).join(["contract", "mexc", "com"]) + "/api/v1/contract"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-COINS = {
-    "ETH", "BNB", "SOL", "XRP", "SUI", "NEAR", "LINK", "FET", "AVAX", "DOT",
-    "ADA", "UNI", "ATOM", "TRX", "APT", "ARB", "OP", "INJ", "TIA", "LTC",
-    "FIL", "RENDER", "SEI", "DOGE", "AAVE", "TAO", "ENA", "WLD", "ETC", "TON",
-    "CRV", "DYDX", "RUNE", "STX", "IMX", "GRT", "POL",
-    "LDO", "MKR", "SNX", "COMP", "PENDLE", "JUP", "ONDO", "1INCH",
-    "ALGO", "HBAR", "VET", "ICP", "KAS", "FTM", "MNT", "ZK", "AR", "THETA",
-    "SUSHI", "BAL", "YFI", "KNC", "ZRX", "UMA", "RSR", "CVX", "ENS",
-    "EGLD", "FLOW", "XTZ", "KAVA", "CELO", "ONE", "QTUM", "IOTA", "ZIL", "ANKR", "CHZ"
-}
+# Exclude hyper-erratic micro-memes & stablecoins while dynamically scanning ALL liquid USDT swaps
+EXCLUDE = {"USDC", "FDUSD", "TUSD", "USDE", "DAI", "BUSD", "1000PEPE", "1000SHIB", "1000BONK", "1000FLOKI", "1000LUNC", "BOME", "MEME", "TURBO", "NEIRO"}
 
 def last_val(s): return float(s.to_list().pop())
 
@@ -28,7 +20,7 @@ def calc_rsi(series, period=14):
     loss = (-delta.clip(upper=0)).ewm(alpha=1/period, adjust=False).mean()
     return float((100.0 - (100.0 / (1.0 + (gain / loss.replace(0, 1e-9))))).iloc[-1])
 
-def fetch_live_market():
+def fetch_dynamic_universe():
     bn_px, mexc, okx = {}, {}, {}
     for url in [f"{BN_FAPI}/ticker/price", f"{BN_VIS}/ticker/price"]:
         try:
@@ -43,7 +35,7 @@ def fetch_live_market():
             sym = t.get("symbol", "")
             if sym.endswith("_USDT"):
                 base = sym.replace("_USDT", "")
-                if base in COINS:
+                if base not in EXCLUDE and not base.startswith("1000"):
                     mexc[base] = {"price": float(t.get("lastPrice") or 0), "vol": float(t.get("amount24") or 0), "pct": abs(float(t.get("riseFallRate") or 0)) * 100.0}
     except Exception: pass
     try:
@@ -52,7 +44,7 @@ def fetch_live_market():
             inst = t.get("instId", "")
             if inst.endswith("-USDT-SWAP"):
                 base = inst.replace("-USDT-SWAP", "")
-                if base in COINS:
+                if base not in EXCLUDE and not base.startswith("1000"):
                     p, op = float(t.get("last") or 0), float(t.get("open24h") or 0)
                     okx[base] = {"price": p, "vol": float(t.get("volCcy24h") or 0) * p, "pct": abs((p - op) / op) * 100.0 if op > 0 else 1.0}
     except Exception: pass
@@ -78,7 +70,7 @@ def get_btc_regime():
         btc = fetch_candles("BTC", "5m", 30)
         bp, be20 = last_val(btc["close"]), last_val(btc["close"].ewm(span=20).mean())
         chg = (bp - float(btc["close"].iloc[-6])) / float(btc["close"].iloc[-6])
-        return (bp >= be20 * 0.999 and chg > -0.0035), (bp <= be20 * 1.001 and chg < 0.0035)
+        return (bp >= be20 * 0.9985 and chg > -0.0045), (bp <= be20 * 1.0015 and chg < 0.0045)
     except Exception:
         return True, True
 
@@ -95,7 +87,7 @@ def fetch_book_flow(base):
     except Exception:
         return 0.0, 0.0, 1.0, 0.0
 
-def _eval_impulse(c, bn_px, mexc, allow_l, allow_s):
+def _eval_247(c, bn_px, mexc, allow_l, allow_s):
     try:
         df1, df5, df15 = fetch_candles(c["base"], "1m", 25), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100)
         if len(df1) < 20 or len(df5) < 40 or len(df15) < 96: return None
@@ -106,71 +98,79 @@ def _eval_impulse(c, bn_px, mexc, allow_l, allow_s):
         price = bn_px.get(c["sym"]) or (mexc_p if mexc_p > 0 else okx_p)
         if price <= 0 or bb <= 0: return None
 
-        # 1. Anti-Spike & Tight Spread Gate
+        # 1. Liquidity, Tight Spread & Anti-Spike Guard
         max_jump = float(((df1["high"].tail(8) - df1["low"].tail(8)) / df1["low"].tail(8)).max())
         if max_jump > 0.0085 or ((ba - bb) / okx_p) > 0.0003: return None
         tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
         atr_pct = (last_val(tr5.rolling(14).mean()) / price) * 100.0
-        g1_vol = 0.22 <= atr_pct <= 1.05
+        g1_vol = 0.18 <= atr_pct <= 1.05
 
-        # 2. VWAP + 15m EMA20 Directional Control + Anti-Climax RSI (35-65)
         tp5 = (df5["high"] + df5["low"] + df5["close"]) / 3.0
         vwap = float((tp5 * df5["volume"]).tail(36).sum() / max(df5["volume"].tail(36).sum(), 1e-9))
         e20_15 = df15["close"].ewm(span=20).mean()
         e20_val, rsi5 = last_val(e20_15), calc_rsi(df5["close"], 14)
-        g2_l = allow_l and (price > vwap) and (price > e20_val) and (e20_val >= float(e20_15.iloc[-2])) and (45.0 <= rsi5 <= 65.0) and ((price - e20_val) / e20_val <= 0.0055)
-        g2_s = allow_s and (price < vwap) and (price < e20_val) and (e20_val <= float(e20_15.iloc[-2])) and (35.0 <= rsi5 <= 55.0) and ((e20_val - price) / e20_val <= 0.0055)
+        bb_mid = df5["close"].rolling(20).mean()
+        bb_std = df5["close"].rolling(20).std()
+        bb_up, bb_lo = last_val(bb_mid + 2.0 * bb_std), last_val(bb_mid - 2.0 * bb_std)
 
-        # 3. First 1m Impulse Ignition Candle (catches the START of the move: 0.08% to 0.38% 5m expansion)
-        rng1, move_5m = max(high1 - low1, 1e-9), (price - open5) / open5
-        body1_l, body1_s = (price - open1) / rng1, (open1 - price) / rng1
-        g3_l = (price > float(df1["high"].iloc[-6:-1].max())) and (body1_l >= 0.55) and (0.0008 <= move_5m <= 0.0038)
-        g3_s = (price < float(df1["low"].iloc[-6:-1].min())) and (body1_s >= 0.55) and (-0.0038 <= move_5m <= -0.0008)
-
-        # 4. Real 1m Volume Spike (>= 1.50x) + Live Taker CVD + 1.0% 24h Room
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-18:-2].mean())
         vol_x = v1_now / max(v1_avg, 1e-9)
+        rng1, move_5m = max(high1 - low1, 1e-9), (price - open5) / open5
         room_hi = ((float(df15["high"].tail(96).max()) - price) / price) * 100.0
         room_lo = ((price - float(df15["low"].tail(96).min())) / max(float(df15["low"].tail(96).min()), 1e-9)) * 100.0
-        g4_l = (vol_x >= 1.50) and (cvd > 0) and (room_hi >= 1.00)
-        g4_s = (vol_x >= 1.50) and (cvd < 0) and (room_lo >= 1.00)
 
+        # MODE A: Impulse Breakout (Active Trends)
+        imp_l = allow_l and (price > vwap) and (price > e20_val) and (45.0 <= rsi5 <= 65.0) and ((price - e20_val)/e20_val <= 0.0055) and (price > float(df1["high"].iloc[-6:-1].max())) and ((price - open1)/rng1 >= 0.50) and (0.0006 <= move_5m <= 0.0040) and (vol_x >= 1.40) and (cvd > 0) and (room_hi >= 0.90)
+        imp_s = allow_s and (price < vwap) and (price < e20_val) and (35.0 <= rsi5 <= 55.0) and ((e20_val - price)/e20_val <= 0.0055) and (price < float(df1["low"].iloc[-6:-1].min())) and ((open1 - price)/rng1 >= 0.50) and (-0.0040 <= move_5m <= -0.0006) and (vol_x >= 1.40) and (cvd < 0) and (room_lo >= 0.90)
+
+        # MODE B: Bollinger + VWAP Snap-Back (24/7 Quiet/Range Hours)
+        snap_l = allow_l and (min(low5, low1) <= bb_lo * 1.001) and (28.0 <= rsi5 <= 42.0) and (price > open1) and (okx_p > open1) and (cvd > 0) and (obi >= 1.15) and (room_hi >= 0.80)
+        snap_s = allow_s and (max(high5, high1) >= bb_up * 0.999) and (58.0 <= rsi5 <= 72.0) and (price < open1) and (okx_p < open1) and (cvd < 0) and (obi <= 0.85) and (room_lo >= 0.80)
+
+        # Score breakdown for live dashboard visibility
+        g2_l = allow_l and ((price > vwap and 45.0 <= rsi5 <= 65.0) or (28.0 <= rsi5 <= 42.0))
+        g2_s = allow_s and ((price < vwap and 35.0 <= rsi5 <= 55.0) or (58.0 <= rsi5 <= 72.0))
+        g3_l = (price > open1) and (okx_p > open1) and (cvd > 0)
+        g3_s = (price < open1) and (okx_p < open1) and (cvd < 0)
+        g4_l = (room_hi >= 0.80) and (vol_x >= 1.15 or obi >= 1.15)
+        g4_s = (room_lo >= 0.80) and (vol_x >= 1.15 or obi <= 0.85)
+
+        safe_l, safe_s = (g1_vol and (imp_l or snap_l)), (g1_vol and (imp_s or snap_s))
         lh, sh = sum([g1_vol, g2_l, g3_l, g4_l]), sum([g1_vol, g2_s, g3_s, g4_s])
-        direction = "LONG" if lh >= sh else "SHORT"
-        hits = lh if direction == "LONG" else sh
-        safe_ok = (hits == 4)
+        direction = "LONG" if (safe_l or (not safe_s and lh >= sh)) else "SHORT"
+        safe_ok = safe_l if direction == "LONG" else safe_s
+        hits = 4 if safe_ok else min(3, lh if direction == "LONG" else sh)
+        mode_tag = ("IMPULSE" if (imp_l or imp_s) else "SNAP-BACK") if safe_ok else f"Core:{hits}/4"
         sc = round((hits / 4.0) * 100.0, 1)
         r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
-        return {"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_pct, 2), "OB Ratio": round(obi, 2), "Funding %": round(rsi5, 1), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": safe_ok, "ATR %": atr_pct, "Astro Note": f"Core:{hits}/4 | RSI:{rsi5:.0f} | {r_txt} | VolX:{vol_x:.1f}x | CVD:{cvd:+.0f}"}
+        return {"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_pct, 2), "OB Ratio": round(obi, 2), "Funding %": round(rsi5, 1), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": safe_ok, "ATR %": atr_pct, "Astro Note": f"{mode_tag} | RSI:{rsi5:.0f} | {r_txt} | VolX:{vol_x:.1f}x | CVD:{cvd:+.0f}"}
     except Exception:
         return None
 
 def run_market_scan(mode="Pure Technical"):
-    bn_px, mexc, okx = fetch_live_market()
+    bn_px, mexc, okx = fetch_dynamic_universe()
     cands = []
-    for base in COINS:
-        d = mexc.get(base) or okx.get(base)
-        if not d: continue
-        vol = max(mexc.get(base, {}).get("vol", 0), okx.get(base, {}).get("vol", 0))
-        p, pct = d["price"], d["pct"]
-        if 0.05 <= p <= 1000.00 and vol >= 1_000_000 and pct <= 18.0:
+    for base in set(mexc.keys()) & set(okx.keys()):
+        vol = max(mexc[base]["vol"], okx[base]["vol"])
+        p, pct = mexc[base]["price"], mexc[base]["pct"]
+        if 0.02 <= p <= 1000.00 and vol >= 5_000_000 and pct <= 18.0:
             cands.append({"base": base, "sym": f"{base}USDT", "vol": vol, "rank": pct * np.log10(max(vol, 10))})
-    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:45]
-    if not cands: return pd.DataFrame(), None, 0, "No active pairs"
+    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:50]
+    if not cands: return pd.DataFrame(), None, 0, "No liquid pairs found"
 
     allow_l, allow_s = get_btc_regime()
     src = "+".join([k for k, v in [("BN", bn_px), ("MEXC", mexc), ("OKX", okx)] if v]) or "Live"
-    with ThreadPoolExecutor(max_workers=16) as ex:
-        rows = [res for res in ex.map(lambda c: _eval_impulse(c, bn_px, mexc, allow_l, allow_s), cands) if res is not None]
+    with ThreadPoolExecutor(max_workers=18) as ex:
+        rows = [res for res in ex.map(lambda c: _eval_247(c, bn_px, mexc, allow_l, allow_s), cands) if res is not None]
 
     if not rows: return pd.DataFrame(), None, len(cands), f"No pairs scored ({src})"
     df = pd.DataFrame(rows).sort_values(["SAFE", "Total Score"], ascending=[False, False]).reset_index(drop=True)
     sig = None
     for b in df[df["SAFE"] == True].to_dict("records")[:1]:
-        ent, atr = float(b["Price"]), max(0.28, float(b["ATR %"]))
-        tp1_p = round(max(0.0038, min(0.0045, (atr * 1.15) / 100.0)), 4)
-        tp2_p = round(max(0.0062, min(0.0068, (atr * 1.75) / 100.0)), 4)
-        sl_p = round(max(0.0032, min(0.0038, tp1_p * 0.84)), 4)
+        ent, atr = float(b["Price"]), max(0.26, float(b["ATR %"]))
+        tp1_p = round(max(0.0036, min(0.0044, (atr * 1.15) / 100.0)), 4)
+        tp2_p = round(max(0.0060, min(0.0066, (atr * 1.75) / 100.0)), 4)
+        sl_p = round(max(0.0030, min(0.0036, tp1_p * 0.84)), 4)
         is_l = b["Direction"] == "LONG"
         c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
