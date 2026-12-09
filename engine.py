@@ -129,13 +129,14 @@ def _eval_coin(c, bn, mexc, allow_long, allow_short):
         c2_l = allow_long and (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h)) and (last_val(e25_1h) >= float(e25_1h.iloc[-3]))
         c2_s = allow_short and (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h)) and (last_val(e25_1h) <= float(e25_1h.iloc[-3]))
 
+        # Live 1m candle direction + balanced 25%/30% wick cap (catches clean breakouts, still blocks post-peak reversals)
         move_5m, rng5, rng1 = (price - open5) / open5, max(high5 - low5, 1e-9), max(high1 - low1, 1e-9)
-        near_hi = (((high5 - price) / rng5) <= 0.15) and (((high1 - price) / rng1) <= 0.20) and (price > open1) and (okx_p > open1)
-        near_lo = (((price - low5) / rng5) <= 0.15) and (((price - low1) / rng1) <= 0.20) and (price < open1) and (okx_p < open1)
+        near_hi = (((high5 - price) / rng5) <= 0.25) and (((high1 - price) / rng1) <= 0.30) and (price > open1) and (okx_p > open1)
+        near_lo = (((price - low5) / rng5) <= 0.25) and (((price - low1) / rng1) <= 0.30) and (price < open1) and (okx_p < open1)
         brk_l = (price > float(df15["high"].iloc[-2])) or (price >= float(df1["high"].iloc[-7:-1].max()))
         brk_s = (price < float(df15["low"].iloc[-2])) or (price <= float(df1["low"].iloc[-7:-1].min()))
-        c3_l = brk_l and (0.0005 <= move_5m <= 0.0065) and near_hi
-        c3_s = brk_s and (-0.0065 <= move_5m <= -0.0005) and near_lo
+        c3_l = brk_l and (0.0005 <= move_5m <= 0.0068) and near_hi
+        c3_s = brk_s and (-0.0068 <= move_5m <= -0.0005) and near_lo
 
         v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-20:-2].mean())
         c4_surge = (v1_now >= v1_avg * 1.15) and (last_val(df5["volume"]) >= float(df5["volume"].iloc[-15:-1].mean()) * 1.00)
