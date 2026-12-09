@@ -3,8 +3,9 @@ from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
 PROTO = "https" + chr(58) + chr(47) + chr(47)
-BASE = PROTO + chr(46).join(["futures", "kraken", "com"]) + "/derivatives/api/v3"
+KRAKEN_API = PROTO + chr(46).join(["futures", "kraken", "com"]) + "/derivatives/api/v3"
 OKX_API = PROTO + chr(46).join(["www", "okx", "com"]) + "/api/v5"
+MEXC_API = PROTO + chr(46).join(["contract", "mexc", "com"]) + "/api/v1/contract"
 BN_FAPI = PROTO + chr(46).join(["fapi", "binance", "com"]) + "/fapi/v1"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 COINS = {
@@ -18,23 +19,60 @@ COINS = {
 
 def last_val(s): return float(s.to_list().pop())
 
-def fetch_binance_prices():
+def fetch_multi_tickers():
+    bn, mexc, okx, krk = {}, {}, {}, {}
     try:
-        r = requests.get(f"{BN_FAPI}/ticker/price", headers=HEADERS, timeout=3)
+        r = requests.get(f"{BN_FAPI}/ticker/price", headers=HEADERS, timeout=2.5)
         if r.status_code == 200:
-            return {x["symbol"]: float(x["price"]) for x in r.json() if x.get("symbol", "").endswith("USDT")}
-    except Exception:
-        pass
-    return {}
+            bn = {x["symbol"]: float(x["price"]) for x in r.json() if x.get("symbol", "").endswith("USDT")}
+    except Exception: pass
+    try:
+        r = requests.get(f"{MEXC_API}/ticker", headers=HEADERS, timeout=4).json()
+        for t in r.get("data", []):
+            sym = t.get("symbol", "")
+            if sym.endswith("_USDT"):
+                base = sym.replace("_USDT", "")
+                if base in COINS:
+                    mexc[base] = {"price": float(t.get("lastPrice") or 0), "vol": float(t.get("amount24") or 0), "pct": abs(float(t.get("riseFallRate") or 0)) * 100.0}
+    except Exception: pass
+    try:
+        r = requests.get(f"{OKX_API}/market/tickers", params={"instType": "SWAP"}, headers=HEADERS, timeout=4).json()
+        for t in r.get("data", []):
+            inst = t.get("instId", "")
+            if inst.endswith("-USDT-SWAP"):
+                base = inst.replace("-USDT-SWAP", "")
+                if base in COINS:
+                    p, op = float(t.get("last") or 0), float(t.get("open24h") or 0)
+                    okx[base] = {"price": p, "vol": float(t.get("volCcy24h") or 0) * p, "pct": abs((p - op) / op) * 100.0 if op > 0 else 1.0}
+    except Exception: pass
+    try:
+        r = requests.get(f"{KRAKEN_API}/tickers", headers=HEADERS, timeout=4).json()
+        for t in r.get("tickers", []):
+            sym = t.get("symbol", "")
+            if sym.startswith("PF_") and sym.endswith("USD"):
+                base = sym.replace("PF_", "").replace("USD", "")
+                if base in COINS:
+                    p, op = float(t.get("last") or 0), float(t.get("open24h") or 0)
+                    krk[base] = {"price": p, "vol": float(t.get("volumeQuote") or 0), "pct": abs((p - op) / op) * 100.0 if op > 0 else 1.0}
+    except Exception: pass
+    return bn, mexc, okx, krk
 
 def fetch_candles(base, bar="5m", limit=110):
-    r = requests.get(f"{OKX_API}/market/candles", params={"instId": f"{base}-USDT-SWAP", "bar": bar, "limit": str(limit)}, headers=HEADERS, timeout=4).json()
-    rows = []
-    for x in reversed(r.get("data", [])):
-        it = iter(x); next(it)
-        rows.append({"open": float(next(it)), "high": float(next(it)), "low": float(next(it)), "close": float(next(it)), "volume": float(next(it))})
-    return pd.DataFrame(rows)
-
+    try:
+        r = requests.get(f"{OKX_API}/market/candles", params={"instId": f"{base}-USDT-SWAP", "bar": bar, "limit": str(limit)}, headers=HEADERS, timeout=4).json()
+        rows = []
+        for x in reversed(r.get("data", [])):
+            it = iter(x); next(it)
+            rows.append({"open": float(next(it)), "high": float(next(it)), "low": float(next(it)), "close": float(next(it)), "volume": float(next(it))})
+        if len(rows) >= 20: return pd.DataFrame(rows)
+    except Exception: pass
+    try:
+        mbar = {"1m": "Min1", "5m": "Min5", "15m": "Min15", "1H": "Min60"}.get(bar, "Min5")
+        r = requests.get(f"{MEXC_API}/kline/{base}_USDT", params={"interval": mbar}, headers=HEADERS, timeout=4).json().get("data", {})
+        closes = r.get("close", [])[-limit:]
+        return pd.DataFrame({"open": r.get("open", [])[-limit:], "high": r.get("high", [])[-limit:], "low": r.get("low", [])[-limit:], "close": closes, "volume": r.get("vol", [])[-limit:]}, dtype=float)
+    except Exception:
+        return pd.DataFrame()
 def get_btc_bias():
     try:
         btc1h, eth1h = fetch_candles("BTC", "1H", 35), fetch_candles("ETH", "1H", 35)
@@ -42,9 +80,7 @@ def get_btc_bias():
         ep, ee25 = last_val(eth1h["close"]), last_val(eth1h["close"].ewm(span=25).mean())
         b_chg = (bp - float(btc1h["close"].iloc[-5])) / float(btc1h["close"].iloc[-5])
         e_chg = (ep - float(eth1h["close"].iloc[-5])) / float(eth1h["close"].iloc[-5])
-        allow_long = (bp > be25) and (ep > ee25) and (b_chg > -0.004) and (e_chg > -0.005)
-        allow_short = (bp < be25) and (ep < ee25) and (b_chg < 0.004) and (e_chg < 0.005)
-        return allow_long, allow_short
+        return (bp > be25) and (ep > ee25) and (b_chg > -0.004) and (e_chg > -0.005), (bp < be25) and (ep < ee25) and (b_chg < 0.004) and (e_chg < 0.005)
     except Exception:
         return True, True
 
@@ -66,13 +102,15 @@ def fetch_micro(base):
         return bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, float(list(fr).pop().get("fundingRate") or 0)
     except Exception:
         return 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0
-def _eval_coin(c, bn_prices, allow_long, allow_short):
+
+def _eval_coin(c, bn, mexc, allow_long, allow_short):
     try:
         df1, df5, df15, df1h = fetch_candles(c["base"], "1m", 30), fetch_candles(c["base"], "5m", 60), fetch_candles(c["base"], "15m", 100), fetch_candles(c["base"], "1H", 105)
         if len(df1) < 20 or len(df5) < 30 or len(df15) < 96 or len(df1h) < 100: return None
         okx_p, open5, high5, low5 = last_val(df1["close"]), last_val(df5["open"]), last_val(df5["high"]), last_val(df5["low"])
         bb, ba, obi, rec_cvd, prior_cvd, oi_now, oi_15m, fund = fetch_micro(c["base"])
-        price = bn_prices.get(c["sym"], okx_p)
+        mexc_p = mexc.get(c["base"], {}).get("price", 0.0)
+        price = bn.get(c["sym"]) or (mexc_p if mexc_p > 0 else okx_p)
         if price <= 0 or bb <= 0: return None
 
         max_1m_jump = float(((df1["high"].tail(10) - df1["low"].tail(10)) / df1["low"].tail(10)).max())
@@ -84,8 +122,7 @@ def _eval_coin(c, bn_prices, allow_long, allow_short):
         c1_vol = (0.0025 <= atr_r <= 0.0105) and (((ba - bb) / okx_p) < 0.00025)
 
         e9_5, e21_5 = last_val(df5["close"].ewm(span=9).mean()), last_val(df5["close"].ewm(span=21).mean())
-        e20_15 = df15["close"].ewm(span=20).mean()
-        e25_1h, e99_1h = df1h["close"].ewm(span=25).mean(), df1h["close"].ewm(span=99).mean()
+        e20_15, e25_1h, e99_1h = df15["close"].ewm(span=20).mean(), df1h["close"].ewm(span=25).mean(), df1h["close"].ewm(span=99).mean()
         c2_l = allow_long and (price > e9_5 > e21_5) and (last_val(e20_15) > float(e20_15.iloc[-3])) and (price > last_val(e25_1h) * 1.0015) and (last_val(e25_1h) > float(e25_1h.iloc[-3])) and (price > last_val(e99_1h))
         c2_s = allow_short and (price < e9_5 < e21_5) and (last_val(e20_15) < float(e20_15.iloc[-3])) and (price < last_val(e25_1h) * 0.9985) and (last_val(e25_1h) < float(e25_1h.iloc[-3])) and (price < last_val(e99_1h))
 
@@ -119,28 +156,23 @@ def _eval_coin(c, bn_prices, allow_long, allow_short):
         return None
 
 def run_market_scan(mode="Pure Technical"):
-    try:
-        r = requests.get(BASE + "/tickers", headers=HEADERS, timeout=8)
-        if r.status_code != 200: return pd.DataFrame(), None, 0, f"HTTP {r.status_code}"
-        cands = []
-        for t in r.json().get("tickers", []):
-            sym = t.get("symbol", "")
-            if not sym.startswith("PF_") or not sym.endswith("USD"): continue
-            base = sym.replace("PF_", "").replace("USD", "")
-            if base not in COINS: continue
-            p, vol, op = float(t.get("last") or 0), float(t.get("volumeQuote") or 0), float(t.get("open24h") or 0)
-            pct = abs((p - op) / op) * 100.0 if op > 0 else 1.0
-            if 0.05 <= p <= 1000.00 and vol >= 250_000 and pct <= 18.0:
-                cands.append({"base": base, "sym": f"{base}USDT", "vol": vol, "rank": pct * np.log10(max(vol, 10))})
-        cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:25]
-    except Exception as e:
-        return pd.DataFrame(), None, 0, f"Err: {e}"
+    bn, mexc, okx, krk = fetch_multi_tickers()
+    cands = []
+    for base in COINS:
+        d = mexc.get(base) or okx.get(base) or krk.get(base)
+        if not d: continue
+        vol = max(mexc.get(base, {}).get("vol", 0), okx.get(base, {}).get("vol", 0), krk.get(base, {}).get("vol", 0))
+        p, pct = d["price"], d["pct"]
+        if 0.05 <= p <= 1000.00 and vol >= 1_000_000 and pct <= 18.0:
+            cands.append({"base": base, "sym": f"{base}USDT", "vol": vol, "rank": pct * np.log10(max(vol, 10))})
+    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:25]
+    if not cands: return pd.DataFrame(), None, 0, "No active pairs across MEXC/OKX/Kraken"
 
-    bn_prices = fetch_binance_prices()
     allow_long, allow_short = get_btc_bias()
-    src_tag = "BN-Live" if bn_prices else "OKX-Live"
+    ex_list = [name for name, mp in [("BN", bn), ("MEXC", mexc), ("OKX", okx), ("KRK", krk)] if mp]
+    src_tag = "+".join(ex_list) if ex_list else "Live"
     with ThreadPoolExecutor(max_workers=10) as ex:
-        rows = [res for res in ex.map(lambda c: _eval_coin(c, bn_prices, allow_long, allow_short), cands) if res is not None]
+        rows = [res for res in ex.map(lambda c: _eval_coin(c, bn, mexc, allow_long, allow_short), cands) if res is not None]
 
     if not rows: return pd.DataFrame(), None, len(cands), f"No pairs scored ({src_tag})"
     df = pd.DataFrame(rows).sort_values(["SAFE", "Total Score"], ascending=[False, False]).reset_index(drop=True)
