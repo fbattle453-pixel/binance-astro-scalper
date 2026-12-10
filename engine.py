@@ -176,7 +176,7 @@ def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
         if cand_l and avg_lv > 0 and avg_sv > 0 and (avg_sv > avg_lv * 1.3): cand_l = False
         if cand_s and avg_lv > 0 and avg_sv > 0 and (avg_lv > avg_sv * 1.3): cand_s = False
         if cand_s and btc_trend == "UP": cand_s = False
-        if cand_l and btc_trend == "DOWN" and not sloppy_l: cand_l = False
+        if cand_l and btc_trend == "DOWN" : cand_l = False
 
         direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if price >= e9 else "SHORT"))
         safe_ok = cand_l or cand_s
