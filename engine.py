@@ -116,8 +116,8 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
     try:
         time.sleep(0.035)
         df5 = fetch_candles(c["base"], "5m", 70)
-        df15 = fetch_candles(c["base"], "15m", 100)
-        if len(df5) < 40 or len(df15) < 96: return None
+        df15 = fetch_candles(c["base"], "15m", 70)
+        if len(df5) < 40 or len(df15) < 60: return None
 
         od = okx.get(c["base"], {})
         bb, ba, obi = od.get("bb", 0.0), od.get("ba", 0.0), od.get("obi", 1.0)
@@ -130,31 +130,25 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         spread_pct = ((ba - bb) / bb) * 100.0
         if spread_pct > 0.03: return None
 
-        # 2. 15m Higher-Timeframe Structure + 24h Clear Room Guard
+        # 2. 15m Higher-Timeframe Structure (15m EMA21 vs EMA55 + 15m VWAP + 15m ADX)
         c15, h15, l15, v15 = df15["close"], df15["high"], df15["low"], df15["volume"]
         e21_15, e55_15 = last_val(ema_s(c15, 21)), last_val(ema_s(c15, 55))
         tp15 = (h15 + l15 + c15) / 3.0
         vwap15 = float((tp15 * v15).tail(24).sum() / max(v15.tail(24).sum(), 1e-9))
         adx15, pdi15, mdi15 = adx_di(h15, l15, c15, 14)
 
-        room_hi = ((float(h15.tail(96).max()) - live_px) / live_px) * 100.0
-        room_lo = ((live_px - float(l15.tail(96).min())) / max(float(l15.tail(96).min()), 1e-9)) * 100.0
+        htf_l = allow_l and (live_px > vwap15) and (e21_15 > e55_15)
+        htf_s = allow_s and (live_px < vwap15) and (e21_15 < e55_15)
 
-        htf_l = allow_l and (live_px > vwap15) and (e21_15 > e55_15) and (room_hi >= 0.85)
-        htf_s = allow_s and (live_px < vwap15) and (e21_15 < e55_15) and (room_lo >= 0.85)
-
-        # 3. Closed 5m Candle Confirmation + Wick Rejection Guard (<= 25% wick)
+        # 3. Closed 5m Candle Confirmation (iloc[-2] = last COMPLETED 5m bar)
         c5, h5, l5, o5, v5 = df5["close"], df5["high"], df5["low"], df5["open"], df5["volume"]
         closed_c, closed_o = float(c5.iloc[-2]), float(o5.iloc[-2])
         closed_h, closed_l = float(h5.iloc[-2]), float(l5.iloc[-2])
-        closed_rng = max(closed_h - closed_l, 1e-9)
         closed_v = float(v5.iloc[-2])
         avg_v20 = float(v5.iloc[-22:-2].mean())
         rvol = closed_v / max(avg_v20, 1e-9)
 
-        clean_close_l = ((closed_h - closed_c) / closed_rng) <= 0.25
-        clean_close_s = ((closed_c - closed_l) / closed_rng) <= 0.25
-        if abs(live_px - closed_c) / closed_c > 0.0012: return None
+        if abs(live_px - closed_c) / closed_c > 0.0014: return None
 
         atr5 = atr_val(h5, l5, c5, 14)
         atr5_pct = (atr5 / live_px) * 100.0
@@ -172,18 +166,18 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         fund_ok_l = fund <= 0.00035
         fund_ok_s = fund >= -0.00035
 
-        # REGIME A: Trending Breakout / Retest
-        brk_l = (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o) and clean_close_l
-        brk_s = (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o) and clean_close_s
-        ret_l = (closed_l <= e9_5 * 1.001) and (closed_c > e9_5) and (closed_c > closed_o) and clean_close_l
-        ret_s = (closed_h >= e9_5 * 0.999) and (closed_c < e9_5) and (closed_c < closed_o) and clean_close_s
+        # REGIME A: Trending Breakout / Retest (15m ADX > 21 + Closed 5m Breakout + RVOL >= 1.20x + Steady/Rising OI)
+        brk_l = (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o)
+        brk_s = (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o)
+        ret_l = (closed_l <= e9_5 * 1.001) and (closed_c > e9_5) and (closed_c > closed_o)
+        ret_s = (closed_h >= e9_5 * 0.999) and (closed_c < e9_5) and (closed_c < closed_o)
 
-        trend_mode_l = (adx15 > 21.0) and htf_l and (brk_l or ret_l) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 66.0)
-        trend_mode_s = (adx15 > 21.0) and htf_s and (brk_s or ret_s) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta < 0) and fund_ok_s and (34.0 <= rsi5 <= 58.0)
+        trend_mode_l = (adx15 > 21.0) and htf_l and (brk_l or ret_l) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
+        trend_mode_s = (adx15 > 21.0) and htf_s and (brk_s or ret_s) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
 
-        # REGIME B: Low-ADX Mean Reversion (15m ADX < 20)
-        mr_l = (adx15 < 20.0) and allow_l and (room_hi >= 0.85) and (closed_l <= bb_dn5) and (closed_c > closed_o) and clean_close_l and (rsi5 <= 39.0) and (rvol >= 1.15) and (taker_delta > 0) and fund_ok_l
-        mr_s = (adx15 < 20.0) and allow_s and (room_lo >= 0.85) and (closed_h >= bb_up5) and (closed_c < closed_o) and clean_close_s and (rsi5 >= 61.0) and (rvol >= 1.15) and (taker_delta < 0) and fund_ok_s
+        # REGIME B: Low-ADX Mean Reversion (15m ADX < 20 -> Fade Bollinger Band extreme on closed 5m reversal)
+        mr_l = (adx15 < 20.0) and allow_l and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.0) and (rvol >= 1.15) and (taker_delta > 0) and fund_ok_l
+        mr_s = (adx15 < 20.0) and allow_s and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 61.0) and (rvol >= 1.15) and (taker_delta < 0) and fund_ok_s
 
         cand_l = trend_mode_l or mr_l
         cand_s = trend_mode_s or mr_s
@@ -191,7 +185,6 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         is_l = direction == "LONG"
 
         regime_tag = ("5M-BREAKOUT" if (trend_mode_l or trend_mode_s) else "BB-REVERT") if (cand_l or cand_s) else ("TREND-WAIT" if adx15 > 21 else "CHOP-WAIT")
-        r_txt = f"Room:{room_hi:.1f}%H" if is_l else f"Room:{room_lo:.1f}%L"
 
         score = 52.0
         if (is_l and htf_l) or (not is_l and htf_s): score += 14
@@ -211,7 +204,7 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
             "Direction": direction, "5m RSI": round(atr5_pct, 2), "OB Ratio": round(obi, 2),
             "Funding %": round(fund * 100.0, 4), "Flow Score": round(adx15, 1), "Astro Score": round(oi_delta, 2),
             "Total Score": score, "SAFE": safe_ok, "ATR %": round(atr5_pct, 3),
-            "Astro Note": f"{regime_tag} | {r_txt} | 15mADX:{adx15:.0f} | RVOL:{rvol:.1f}x | OIΔ:{oi_delta:+.2f}%"
+            "Astro Note": f"{regime_tag} | 15mADX:{adx15:.0f} | RVOL:{rvol:.1f}x | OIΔ:{oi_delta:+.2f}%"
         }
     except Exception:
         return None
