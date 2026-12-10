@@ -9,17 +9,37 @@ OKX_API = PROTO + chr(46).join(["www", "okx", "com"]) + "/api/v5"
 MEXC_API = PROTO + chr(46).join(["contract", "mexc", "com"]) + "/api/v1/contract"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-EXCLUDE = {"USDC", "FDUSD", "TUSD", "USDE", "DAI", "BUSD", "1000PEPE", "1000SHIB", "1000BONK", "1000FLOKI", "1000LUNC", "BOME", "MEME", "TURBO", "NEIRO", "TQQQ", "SQQQ", "SOXL", "SOXS"}
+EXCLUDE = {"USDC", "FDUSD", "TUSD", "USDE", "DAI", "BUSD", "USOIL", "TQQQ", "SQQQ", "SOXL", "SOXS"}
 
 def last_val(s): return float(s.to_list().pop())
 
-def calc_rsi(series, period=14):
+def ema_s(series, span): return series.ewm(span=span, adjust=False).mean()
+
+def rsi_val(series, period=14):
     delta = series.diff()
     gain = delta.clip(lower=0).ewm(alpha=1/period, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1/period, adjust=False).mean()
-    return float((100.0 - (100.0 / (1.0 + (gain / loss.replace(0, 1e-9))))).iloc[-1])
+    rs = gain / loss.replace(0, np.nan)
+    return float((100.0 - (100.0 / (1.0 + rs))).iloc[-1])
 
-def fetch_dynamic_universe():
+def atr_val(high, low, close, period=14):
+    prev_close = close.shift(1)
+    tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
+    return float(tr.ewm(alpha=1/period, adjust=False).mean().iloc[-1])
+
+def adx_di(high, low, close, period=14):
+    prev_h, prev_l, prev_c = high.shift(1), low.shift(1), close.shift(1)
+    tr = pd.concat([high - low, (high - prev_c).abs(), (low - prev_c).abs()], axis=1).max(axis=1)
+    pdm = pd.Series(np.where((high - prev_h) > (prev_l - low), (high - prev_h).clip(lower=0), 0.0), index=high.index)
+    ndm = pd.Series(np.where((prev_l - low) > (high - prev_h), (prev_l - low).clip(lower=0), 0.0), index=high.index)
+    atr_s = tr.ewm(alpha=1/period, adjust=False).mean().replace(0, np.nan)
+    pdi = 100.0 * pdm.ewm(alpha=1/period, adjust=False).mean() / atr_s
+    ndi = 100.0 * ndm.ewm(alpha=1/period, adjust=False).mean() / atr_s
+    dx = 100.0 * (pdi - ndi).abs() / (pdi + ndi).replace(0, np.nan)
+    adx_s = dx.ewm(alpha=1/period, adjust=False).mean()
+    return float(adx_s.iloc[-1]), float(pdi.iloc[-1]), float(ndi.iloc[-1])
+
+def fetch_live_universe():
     bn_px, mexc, okx = {}, {}, {}
     for url in [f"{BN_FAPI}/ticker/price", f"{BN_VIS}/ticker/price"]:
         try:
@@ -61,104 +81,166 @@ def fetch_candles(base, bar="5m", limit=100):
         if len(rows) >= 20: return pd.DataFrame(rows)
     except Exception: pass
     try:
-        mbar = {"1m": "Min1", "5m": "Min5", "15m": "Min15"}.get(bar, "Min5")
+        mbar = {"1m": "Min1", "5m": "Min5", "15m": "Min15", "1H": "Min60"}.get(bar, "Min5")
         r = requests.get(f"{MEXC_API}/kline/{base}_USDT", params={"interval": mbar}, headers=HEADERS, timeout=4).json().get("data", {})
         return pd.DataFrame({"open": r.get("open", [])[-limit:], "high": r.get("high", [])[-limit:], "low": r.get("low", [])[-limit:], "close": r.get("close", [])[-limit:], "volume": r.get("vol", [])[-limit:]}, dtype=float)
     except Exception:
         return pd.DataFrame()
-
-def get_btc_regime():
+def get_btc_15m_bias():
     try:
-        btc15 = fetch_candles("BTC", "15m", 25)
-        bp, be20 = last_val(btc15["close"]), last_val(btc15["close"].ewm(span=20).mean())
-        chg_1h = (bp - float(btc15["close"].iloc[-5])) / float(btc15["close"].iloc[-5])
-        return (bp >= be20 * 0.997) and (chg_1h > -0.005), (bp <= be20 * 1.003) and (chg_1h < 0.005)
+        btc = fetch_candles("BTC", "15m", 30)
+        if len(btc) >= 22:
+            c = btc["close"]
+            bp, e9, e21 = last_val(c), last_val(ema_s(c, 9)), last_val(ema_s(c, 21))
+            chg = (bp - float(c.iloc[-5])) / float(c.iloc[-5])
+            if e9 > e21 and chg > -0.004: return "UP"
+            if e9 < e21 and chg < 0.004: return "DOWN"
     except Exception:
-        return True, True
+        pass
+    return "NEUTRAL"
 
-def _eval_minimal_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
+def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
     try:
         time.sleep(0.03)
-        df1, df5, df15 = fetch_candles(c["base"], "1m", 22), fetch_candles(c["base"], "5m", 45), fetch_candles(c["base"], "15m", 100)
-        if len(df1) < 18 or len(df5) < 30 or len(df15) < 96: return None
-        okx_p, open1, high1, low1 = last_val(df1["close"]), last_val(df1["open"]), last_val(df1["high"]), last_val(df1["low"])
-        open5 = last_val(df5["open"])
+        df5 = fetch_candles(c["base"], "5m", 100)
+        if len(df5) < 35: return None
+        df15 = fetch_candles(c["base"], "15m", 100)
+        df1m = fetch_candles(c["base"], "1m", 15)
+        if len(df15) < 96 or len(df1m) < 10: return None
+
+        c5, h5, l5, v5 = df5["close"], df5["high"], df5["low"], df5["volume"]
+        cp = last_val(c5)
+        e9, e21 = last_val(ema_s(c5, 9)), last_val(ema_s(c5, 21))
+        r_val = rsi_val(c5, 14)
+        a_val = atr_val(h5, l5, c5, 14)
+        adx_v, pdi, mdi = adx_di(h5, l5, c5, 14)
+        mid20 = c5.rolling(20).mean()
+        std20 = c5.rolling(20).std()
+        bb_up, bb_dn = last_val(mid20 + 2.0 * std20), last_val(mid20 - 2.0 * std20)
+
+        if any(np.isnan(v) for v in [e9, e21, r_val, a_val, adx_v, pdi, mdi, bb_up, bb_dn]): return None
 
         od = okx.get(c["base"], {})
-        bb, ba, obi = od.get("bb", okx_p), od.get("ba", okx_p), od.get("obi", 1.0)
+        bb, ba, obi = od.get("bb", cp), od.get("ba", cp), od.get("obi", 1.0)
         mexc_p = mexc.get(c["base"], {}).get("price", 0.0)
-        price = bn_px.get(c["sym"]) or (mexc_p if mexc_p > 0 else okx_p)
+        price = bn_px.get(c["sym"]) or (mexc_p if mexc_p > 0 else cp)
         if price <= 0: return None
 
-        # GATE 1: Liquidity, Tight Spread & Anti-Spike Guard
-        max_jump = float(((df1["high"].tail(8) - df1["low"].tail(8)) / df1["low"].tail(8)).max())
-        if max_jump > 0.0090 or ((ba - bb) / max(okx_p, 1e-9)) > 0.0004: return None
-        tr5 = pd.concat([df5["high"] - df5["low"], (df5["high"] - df5["close"].shift()).abs(), (df5["low"] - df5["close"].shift()).abs()], axis=1).max(axis=1)
-        atr_pct = (last_val(tr5.rolling(14).mean()) / price) * 100.0
-        g1_safe = 0.20 <= atr_pct <= 1.10
+        # 1. Room for 0.40%+ Move, Tight Spread & Anti-Spike Guard
+        atr_ratio = a_val / price
+        max_jump = float(((df1m["high"].tail(8) - df1m["low"].tail(8)) / df1m["low"].tail(8)).max())
+        if max_jump > 0.0090 or ((ba - bb) / max(cp, 1e-9)) > 0.0004: return None
+        if not (0.0020 <= atr_ratio <= 0.0120): return None
 
-        # GATE 2: Trend & Healthy RSI Zone (36-66 LONG / 34-64 SHORT — unlocks pullback bounces, blocks tops/bottoms)
-        e9_5 = last_val(df5["close"].ewm(span=9).mean())
-        e20_15 = df15["close"].ewm(span=20).mean()
-        e20_val, e20_prev, rsi5 = last_val(e20_15), float(e20_15.iloc[-3]), calc_rsi(df5["close"], 14)
-
-        g2_l = allow_l and (price > e9_5) and (e20_val >= e20_prev * 0.999) and (36.0 <= rsi5 <= 66.0) and ((price - e20_val) / e20_val <= 0.0065)
-        g2_s = allow_s and (price < e9_5) and (e20_val <= e20_prev * 1.001) and (34.0 <= rsi5 <= 64.0) and ((e20_val - price) / e20_val <= 0.0065)
-
-        # GATE 3: Live 1m Momentum + Volume Surge (>=1.15x) + Taker CVD + 0.70% 24h Room
-        v1_now, v1_avg = float(df1["volume"].iloc[-2:].mean()), float(df1["volume"].iloc[-16:-2].mean())
-        vol_x = v1_now / max(v1_avg, 1e-9)
-        cvd = float(((df1["close"] - df1["open"]).apply(np.sign) * df1["volume"]).tail(5).sum())
-        move_5m = (price - open5) / open5
         room_hi = ((float(df15["high"].tail(96).max()) - price) / price) * 100.0
         room_lo = ((price - float(df15["low"].tail(96).min())) / max(float(df15["low"].tail(96).min()), 1e-9)) * 100.0
 
-        trig_l = (price > open1) and (okx_p > open1) and ((price > float(df1["high"].iloc[-5:-1].max())) or (min(low1, float(df1["low"].iloc[-2])) <= e9_5 * 1.0015))
-        trig_s = (price < open1) and (okx_p < open1) and ((price < float(df1["low"].iloc[-5:-1].min())) or (max(high1, float(df1["high"].iloc[-2])) >= e9_5 * 0.9985))
+        # 2. Replit 5m Candle Sequence & Volume Dominance (last 6 x 5m candles)
+        moves = [(float(c5.iloc[-i]) - float(c5.iloc[-i-1])) / float(c5.iloc[-i-1]) * 100.0 for i in range(6, 0, -1)]
+        long_c = sum(1 for m in moves if m > 0)
+        short_c = sum(1 for m in moves if m < 0)
+        vols6 = v5.iloc[-6:].values
+        avg_lv = float(np.mean([vols6[i] for i, m in enumerate(moves) if m > 0])) if long_c else 0.0
+        avg_sv = float(np.mean([vols6[i] for i, m in enumerate(moves) if m < 0])) if short_c else 0.0
 
-        g3_l = trig_l and (0.0002 <= move_5m <= 0.0050) and (vol_x >= 1.15) and (cvd > 0) and (room_hi >= 0.70)
-        g3_s = trig_s and (-0.0050 <= move_5m <= -0.0002) and (vol_x >= 1.15) and (cvd < 0) and (room_lo >= 0.70)
+        momentum = (cp - float(c5.iloc[-4])) / float(c5.iloc[-4])
+        move_1h_pct = (cp - float(c5.iloc[-13])) / float(c5.iloc[-13]) * 100.0
 
-        lh, sh = sum([g1_safe, g2_l, g3_l]), sum([g1_safe, g2_s, g3_s])
-        direction = "LONG" if lh >= sh else "SHORT"
-        hits = lh if direction == "LONG" else sh
-        safe_ok = (hits == 3)
-        sc = round((hits / 3.0) * 100.0, 1)
+        # 3. Live 1m & 2m Micro-Confirmation + Volume Flow
+        cl1, op1 = df1m["close"].tolist(), last_val(df1m["open"])
+        m1 = (cl1[-1] - cl1[-2]) / cl1[-2] * 100.0
+        m2 = (cl1[-1] - cl1[-3]) / cl1[-3] * 100.0
+        v1_now, v1_avg = float(df1m["volume"].iloc[-2:].mean()), float(df1m["volume"].iloc[-12:-2].mean())
+        vol_x = v1_now / max(v1_avg, 1e-9)
+        cvd = float(((df1m["close"] - df1m["open"]).apply(np.sign) * df1m["volume"]).tail(5).sum())
+
+        # Anti-exhaustion & anti-reversal blocks (Replit core safety)
+        if abs(m2) > 0.60 or abs(move_1h_pct) > 2.5: return None
+
+        h15_9, h15_21 = last_val(ema_s(df15["close"], 9)), last_val(ema_s(df15["close"], 21))
+
+        # PATH A: TREND-WAVE (Active trending market: ADX >= 20, >=3/6 candles, 15m EMA aligned)
+        trend_l = (e9 > e21) and (h15_9 >= h15_21) and (adx_v >= 20.0) and (pdi > mdi) and (42 <= r_val <= 70) and (momentum > 0.0004) and (long_c >= 3) and (cp < bb_up * 0.9995)
+        trend_s = (e9 < e21) and (h15_9 <= h15_21) and (adx_v >= 20.0) and (mdi > pdi) and (30 <= r_val <= 58) and (momentum < -0.0004) and (short_c >= 3) and (cp > bb_dn * 1.0005)
+
+        # PATH B: SLOPPY-BOUNCE (Quiet/ranging market: EMA9/VWAP bounce + live 1m impulse & volume)
+        tp5 = (h5 + l5 + c5) / 3.0
+        vwap = float((tp5 * v5).tail(30).sum() / max(v5.tail(30).sum(), 1e-9))
+        sloppy_l = (price > e9) and (price >= vwap * 0.999) and (36 <= r_val <= 64) and (price > op1) and (m1 > 0.02) and (vol_x >= 1.15) and (cvd > 0)
+        sloppy_s = (price < e9) and (price <= vwap * 1.001) and (36 <= r_val <= 64) and (price < op1) and (m1 < -0.02) and (vol_x >= 1.15) and (cvd < 0)
+
+        cand_l = (trend_l or sloppy_l) and (room_hi >= 0.65) and (m2 >= -0.22)
+        cand_s = (trend_s or sloppy_s) and (room_lo >= 0.65) and (m2 <= 0.22)
+
+        # Volume dominance & BTC safety checks
+        if cand_l and avg_lv > 0 and avg_sv > 0 and (avg_sv > avg_lv * 1.3): cand_l = False
+        if cand_s and avg_lv > 0 and avg_sv > 0 and (avg_lv > avg_sv * 1.3): cand_s = False
+        if cand_s and btc_trend == "UP": cand_s = False
+        if cand_l and btc_trend == "DOWN" and not sloppy_l: cand_l = False
+
+        direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if price >= e9 else "SHORT"))
+        safe_ok = cand_l or cand_s
+        mode_tag = ("TREND-WAVE" if (trend_l or trend_s) else "SLOPPY-BOUNCE") if safe_ok else "WATCH"
+
+        # Hybrid Accuracy Score (0-96)
+        score = 52.0
+        score += 10 if adx_v >= 30 else (6 if adx_v >= 20 else 2)
+        score += 8 if ((direction == "LONG" and long_c >= 4) or (direction == "SHORT" and short_c >= 4)) else 3
+        score += 8 if vol_x >= 1.35 else (4 if vol_x >= 1.15 else 0)
+        score += 8 if ((direction == "LONG" and m1 > 0 and m2 > 0) or (direction == "SHORT" and m1 < 0 and m2 < 0)) else 0
+        score += 5 if ((direction == "LONG" and btc_trend == "UP") or (direction == "SHORT" and btc_trend == "DOWN")) else 0
+        score = max(10.0, min(96.0, round(score, 1)))
+        if not safe_ok: score = min(score, 68.0)
+
         r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
-        tag = "READY" if safe_ok else f"Core:{hits}/3"
-        return {"Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2), "Direction": direction, "5m RSI": round(atr_pct, 2), "OB Ratio": round(obi, 2), "Funding %": round(rsi5, 1), "Flow Score": sc, "Astro Score": 0.0, "Total Score": sc, "SAFE": safe_ok, "ATR %": atr_pct, "Astro Note": f"{tag} | RSI:{rsi5:.0f} | {r_txt} | VolX:{vol_x:.1f}x | CVD:{cvd:+.0f}"}
+        return {
+            "Symbol": c["sym"], "Price": price, "24h Vol ($M)": round(c["vol"] / 1e6, 2),
+            "Direction": direction, "5m RSI": round(atr_ratio * 100.0, 2), "OB Ratio": round(obi, 2),
+            "Funding %": round(r_val, 1), "Flow Score": round(adx_v, 1), "Astro Score": 0.0,
+            "Total Score": score, "SAFE": safe_ok, "ATR %": round(atr_ratio * 100.0, 3),
+            "Astro Note": f"{mode_tag} | ADX:{adx_v:.0f} | RSI:{r_val:.0f} | {r_txt} | VolX:{vol_x:.1f}x"
+        }
     except Exception:
         return None
 
 def run_market_scan(mode="Pure Technical"):
-    bn_px, mexc, okx = fetch_dynamic_universe()
+    bn_px, mexc, okx = fetch_live_universe()
     cands = []
-    for base in set(mexc.keys()) & set(okx.keys()):
+    for base in set(mexc.keys()) | set(okx.keys()):
         sym = f"{base}USDT"
         if bn_px and sym not in bn_px: continue
-        vol = max(mexc[base]["vol"], okx[base]["vol"])
-        p, pct = mexc[base]["price"], mexc[base]["pct"]
-        if 0.02 <= p <= 1000.00 and vol >= 5_000_000 and pct <= 18.0:
-            cands.append({"base": base, "sym": sym, "vol": vol, "rank": pct * np.log10(max(vol, 10))})
-    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:40]
+        vol = max(mexc.get(base, {}).get("vol", 0), okx.get(base, {}).get("vol", 0))
+        p, pct = (mexc.get(base) or okx.get(base))["price"], (mexc.get(base) or okx.get(base))["pct"]
+        if 0.01 <= p <= 1000.00 and vol >= 8_000_000:
+            cands.append({"base": base, "sym": sym, "vol": vol, "rank": max(pct, 0.5) * np.log10(max(vol, 10))})
+    cands = list(sorted(cands, key=lambda x: x["rank"], reverse=True))[:45]
     if not cands: return pd.DataFrame(), None, 0, "No liquid Binance pairs found"
 
-    allow_l, allow_s = get_btc_regime()
+    btc_trend = get_btc_15m_bias()
     src = "+".join([k for k, v in [("BN", bn_px), ("MEXC", mexc), ("OKX", okx)] if v]) or "Live"
     with ThreadPoolExecutor(max_workers=10) as ex:
-        rows = [res for res in ex.map(lambda c: _eval_minimal_scalp(c, bn_px, mexc, okx, allow_l, allow_s), cands) if res is not None]
+        rows = [res for res in ex.map(lambda c: _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend), cands) if res is not None]
 
     if not rows: return pd.DataFrame(), None, len(cands), f"No pairs scored ({src})"
     df = pd.DataFrame(rows).sort_values(["SAFE", "Total Score"], ascending=[False, False]).reset_index(drop=True)
     sig = None
     for b in df[df["SAFE"] == True].to_dict("records")[:1]:
-        ent, atr = float(b["Price"]), max(0.26, float(b["ATR %"]))
-        tp1_p = round(max(0.0034, min(0.0040, (atr * 1.05) / 100.0)), 4)
-        tp2_p = round(max(0.0058, min(0.0064, (atr * 1.65) / 100.0)), 4)
-        sl_p = round(max(0.0030, min(0.0036, tp1_p * 0.88)), 4)
+        ent, atr_p = float(b["Price"]), float(b["ATR %"])
+        # Guaranteed 0.40%+ TP1 target (0.40% - 0.62%) with wick-safe 0.30% SL
+        tp1_p = round(max(0.0040, min(0.0062, (atr_p * 1.15) / 100.0)), 4)
+        tp2_p = round(max(0.0065, min(0.0085, (atr_p * 1.75) / 100.0)), 4)
+        sl_p = 0.0030
         is_l = b["Direction"] == "LONG"
-        c_utc = datetime.now(pytz.UTC) + timedelta(minutes=20)
+        c_utc = datetime.now(pytz.UTC) + timedelta(minutes=18)
         c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
-        sig = dict(symbol=b["Symbol"], direction=b["Direction"], score=float(b["Total Score"]), leverage=20, entry=ent, tp1=(ent * (1 + tp1_p) if is_l else ent * (1 - tp1_p)), tp2=(ent * (1 + tp2_p) if is_l else ent * (1 - tp2_p)), sl=(ent * (1 - sl_p) if is_l else ent * (1 + sl_p)), sl_pct=round(sl_p * 100, 2), ob_ratio=b["OB Ratio"], rsi=b["5m RSI"], close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"), hold_mins=20, astro_note=f"{src} | {b['Astro Note']}")
-    return df, sig, len(cands), f"OK ({src})"
-
+        sig = dict(
+            symbol=b["Symbol"], direction=b["Direction"], score=float(b["Total Score"]),
+            leverage=20, entry=ent,
+            tp1=(ent * (1 + tp1_p) if is_l else ent * (1 - tp1_p)),
+            tp2=(ent * (1 + tp2_p) if is_l else ent * (1 - tp2_p)),
+            sl=(ent * (1 - sl_p) if is_l else ent * (1 + sl_p)),
+            sl_pct=0.30, ob_ratio=b["OB Ratio"], rsi=b["5m RSI"],
+            close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"),
+            hold_mins=18, astro_note=f"{src} | BTC:{btc_trend} | {b['Astro Note']}"
+        )
+    return df, sig, len(cands), f"OK ({src} | BTC:{btc_trend})"
