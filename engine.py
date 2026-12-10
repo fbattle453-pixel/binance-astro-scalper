@@ -88,13 +88,16 @@ def fetch_candles(base, bar="5m", limit=100):
         return pd.DataFrame()
 def get_btc_15m_bias():
     try:
-        btc = fetch_candles("BTC", "15m", 30)
-        if len(btc) >= 22:
-            c = btc["close"]
-            bp, e9, e21 = last_val(c), last_val(ema_s(c, 9)), last_val(ema_s(c, 21))
-            chg = (bp - float(c.iloc[-5])) / float(c.iloc[-5])
-            if e9 > e21 and chg > -0.004: return "UP"
-            if e9 < e21 and chg < 0.004: return "DOWN"
+        btc15 = fetch_candles("BTC", "15m", 30)
+        btc1h = fetch_candles("BTC", "1H", 35)
+        if len(btc15) >= 22 and len(btc1h) >= 26:
+            c15, c1h = btc15["close"], btc1h["close"]
+            bp = last_val(c1h)
+            e9_15, e21_15 = last_val(ema_s(c15, 9)), last_val(ema_s(c15, 21))
+            e25_1h = last_val(ema_s(c1h, 25))
+            chg_4h = (bp - float(c1h.iloc[-5])) / float(c1h.iloc[-5])
+            if (e9_15 > e21_15) and (bp > e25_1h) and (chg_4h > -0.005): return "UP"
+            if (e9_15 < e21_15) and (bp < e25_1h) and (chg_4h < 0.005): return "DOWN"
     except Exception:
         pass
     return "NEUTRAL"
@@ -105,8 +108,9 @@ def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
         df5 = fetch_candles(c["base"], "5m", 100)
         if len(df5) < 35: return None
         df15 = fetch_candles(c["base"], "15m", 100)
+        df1h = fetch_candles(c["base"], "1H", 35)
         df1m = fetch_candles(c["base"], "1m", 15)
-        if len(df15) < 96 or len(df1m) < 10: return None
+        if len(df15) < 96 or len(df1h) < 26 or len(df1m) < 10: return None
 
         c5, h5, l5, v5 = df5["close"], df5["high"], df5["low"], df5["volume"]
         cp = last_val(c5)
@@ -126,7 +130,6 @@ def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
         price = bn_px.get(c["sym"]) or (mexc_p if mexc_p > 0 else cp)
         if price <= 0: return None
 
-        # 1. Room for 0.40%+ Move, Tight Spread & Anti-Spike Guard
         atr_ratio = a_val / price
         max_jump = float(((df1m["high"].tail(8) - df1m["low"].tail(8)) / df1m["low"].tail(8)).max())
         if max_jump > 0.0090 or ((ba - bb) / max(cp, 1e-9)) > 0.0004: return None
@@ -135,7 +138,6 @@ def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
         room_hi = ((float(df15["high"].tail(96).max()) - price) / price) * 100.0
         room_lo = ((price - float(df15["low"].tail(96).min())) / max(float(df15["low"].tail(96).min()), 1e-9)) * 100.0
 
-        # 2. Replit 5m Candle Sequence & Volume Dominance (last 6 x 5m candles)
         moves = [(float(c5.iloc[-i]) - float(c5.iloc[-i-1])) / float(c5.iloc[-i-1]) * 100.0 for i in range(6, 0, -1)]
         long_c = sum(1 for m in moves if m > 0)
         short_c = sum(1 for m in moves if m < 0)
@@ -146,7 +148,6 @@ def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
         momentum = (cp - float(c5.iloc[-4])) / float(c5.iloc[-4])
         move_1h_pct = (cp - float(c5.iloc[-13])) / float(c5.iloc[-13]) * 100.0
 
-        # 3. Live 1m & 2m Micro-Confirmation + Volume Flow
         cl1, op1 = df1m["close"].tolist(), last_val(df1m["open"])
         m1 = (cl1[-1] - cl1[-2]) / cl1[-2] * 100.0
         m2 = (cl1[-1] - cl1[-3]) / cl1[-3] * 100.0
@@ -154,35 +155,33 @@ def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
         vol_x = v1_now / max(v1_avg, 1e-9)
         cvd = float(((df1m["close"] - df1m["open"]).apply(np.sign) * df1m["volume"]).tail(5).sum())
 
-        # Anti-exhaustion & anti-reversal blocks (Replit core safety)
         if abs(m2) > 0.60 or abs(move_1h_pct) > 2.5: return None
 
         h15_9, h15_21 = last_val(ema_s(df15["close"], 9)), last_val(ema_s(df15["close"], 21))
+        e25_1h = last_val(ema_s(df1h["close"], 25))
 
-        # PATH A: TREND-WAVE (Active trending market: ADX >= 20, >=3/6 candles, 15m EMA aligned)
-        trend_l = (e9 > e21) and (h15_9 >= h15_21) and (adx_v >= 20.0) and (pdi > mdi) and (42 <= r_val <= 70) and (momentum > 0.0004) and (long_c >= 3) and (cp < bb_up * 0.9995)
-        trend_s = (e9 < e21) and (h15_9 <= h15_21) and (adx_v >= 20.0) and (mdi > pdi) and (30 <= r_val <= 58) and (momentum < -0.0004) and (short_c >= 3) and (cp > bb_dn * 1.0005)
+        # PATH A: TREND-WAVE (Must clear 1H EMA25 so we never buy under 1H MA25 resistance)
+        trend_l = (price > e25_1h) and (e9 > e21) and (h15_9 >= h15_21) and (adx_v >= 20.0) and (pdi > mdi) and (42 <= r_val <= 70) and (momentum > 0.0004) and (long_c >= 3) and (cp < bb_up * 0.9995)
+        trend_s = (price < e25_1h) and (e9 < e21) and (h15_9 <= h15_21) and (adx_v >= 20.0) and (mdi > pdi) and (30 <= r_val <= 58) and (momentum < -0.0004) and (short_c >= 3) and (cp > bb_dn * 1.0005)
 
-        # PATH B: SLOPPY-BOUNCE (Quiet/ranging market: EMA9/VWAP bounce + live 1m impulse & volume)
+        # PATH B: SLOPPY-BOUNCE (Aligned with 1H EMA25 + EMA9/VWAP bounce)
         tp5 = (h5 + l5 + c5) / 3.0
         vwap = float((tp5 * v5).tail(30).sum() / max(v5.tail(30).sum(), 1e-9))
-        sloppy_l = (price > e9) and (price >= vwap * 0.999) and (36 <= r_val <= 64) and (price > op1) and (m1 > 0.02) and (vol_x >= 1.15) and (cvd > 0)
-        sloppy_s = (price < e9) and (price <= vwap * 1.001) and (36 <= r_val <= 64) and (price < op1) and (m1 < -0.02) and (vol_x >= 1.15) and (cvd < 0)
+        sloppy_l = (price > e25_1h) and (price > e9) and (price >= vwap * 0.999) and (36 <= r_val <= 64) and (price > op1) and (m1 > 0.02) and (vol_x >= 1.15) and (cvd > 0)
+        sloppy_s = (price < e25_1h) and (price < e9) and (price <= vwap * 1.001) and (36 <= r_val <= 64) and (price < op1) and (m1 < -0.02) and (vol_x >= 1.15) and (cvd < 0)
 
         cand_l = (trend_l or sloppy_l) and (room_hi >= 0.65) and (m2 >= -0.22)
         cand_s = (trend_s or sloppy_s) and (room_lo >= 0.65) and (m2 <= 0.22)
 
-        # Volume dominance & BTC safety checks
         if cand_l and avg_lv > 0 and avg_sv > 0 and (avg_sv > avg_lv * 1.3): cand_l = False
         if cand_s and avg_lv > 0 and avg_sv > 0 and (avg_lv > avg_sv * 1.3): cand_s = False
         if cand_s and btc_trend == "UP": cand_s = False
-        if cand_l and btc_trend == "DOWN" : cand_l = False
+        if cand_l and btc_trend == "DOWN": cand_l = False
 
-        direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if price >= e9 else "SHORT"))
+        direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if price >= e25_1h else "SHORT"))
         safe_ok = cand_l or cand_s
         mode_tag = ("TREND-WAVE" if (trend_l or trend_s) else "SLOPPY-BOUNCE") if safe_ok else "WATCH"
 
-        # Hybrid Accuracy Score (0-96)
         score = 52.0
         score += 10 if adx_v >= 30 else (6 if adx_v >= 20 else 2)
         score += 8 if ((direction == "LONG" and long_c >= 4) or (direction == "SHORT" and short_c >= 4)) else 3
@@ -226,7 +225,6 @@ def run_market_scan(mode="Pure Technical"):
     sig = None
     for b in df[df["SAFE"] == True].to_dict("records")[:1]:
         ent, atr_p = float(b["Price"]), float(b["ATR %"])
-        # Guaranteed 0.40%+ TP1 target (0.40% - 0.62%) with wick-safe 0.30% SL
         tp1_p = round(max(0.0040, min(0.0062, (atr_p * 1.15) / 100.0)), 4)
         tp2_p = round(max(0.0065, min(0.0085, (atr_p * 1.75) / 100.0)), 4)
         sl_p = 0.0030
