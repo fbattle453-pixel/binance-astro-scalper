@@ -113,7 +113,7 @@ def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
         if len(df15) < 96 or len(df1h) < 26 or len(df1m) < 10: return None
 
         c5, h5, l5, v5 = df5["close"], df5["high"], df5["low"], df5["volume"]
-        cp = last_val(c5)
+        cp, open5, high5, low5 = last_val(c5), last_val(df5["open"]), last_val(h5), last_val(l5)
         e9, e21 = last_val(ema_s(c5, 9)), last_val(ema_s(c5, 21))
         r_val = rsi_val(c5, 14)
         a_val = atr_val(h5, l5, c5, 14)
@@ -155,23 +155,24 @@ def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
         vol_x = v1_now / max(v1_avg, 1e-9)
         cvd = float(((df1m["close"] - df1m["open"]).apply(np.sign) * df1m["volume"]).tail(5).sum())
 
-        if abs(m2) > 0.60 or abs(move_1h_pct) > 2.5: return None
+        if abs(m2) > 0.55 or abs(move_1h_pct) > 2.2: return None
+
+        at_5m_top = (price > open5) and ((high5 - price) / price <= 0.0006) and (price >= cp * 0.9997)
+        at_5m_bot = (price < open5) and ((price - low5) / price <= 0.0006) and (price <= cp * 1.0003)
 
         h15_9, h15_21 = last_val(ema_s(df15["close"], 9)), last_val(ema_s(df15["close"], 21))
         e25_1h = last_val(ema_s(df1h["close"], 25))
 
-        # PATH A: TREND-WAVE (Must clear 1H EMA25 so we never buy under 1H MA25 resistance)
-        trend_l = (price > e25_1h) and (e9 > e21) and (h15_9 >= h15_21) and (adx_v >= 20.0) and (pdi > mdi) and (42 <= r_val <= 70) and (momentum > 0.0004) and (long_c >= 3) and (cp < bb_up * 0.9995)
-        trend_s = (price < e25_1h) and (e9 < e21) and (h15_9 <= h15_21) and (adx_v >= 20.0) and (mdi > pdi) and (30 <= r_val <= 58) and (momentum < -0.0004) and (short_c >= 3) and (cp > bb_dn * 1.0005)
+        trend_l = at_5m_top and (price > e25_1h) and (e9 > e21) and (h15_9 >= h15_21) and (adx_v >= 20.0) and (pdi > mdi) and (42 <= r_val <= 68) and (momentum > 0.0004) and (long_c >= 3) and (cp < bb_up * 0.9995)
+        trend_s = at_5m_bot and (price < e25_1h) and (e9 < e21) and (h15_9 <= h15_21) and (adx_v >= 20.0) and (mdi > pdi) and (32 <= r_val <= 58) and (momentum < -0.0004) and (short_c >= 3) and (cp > bb_dn * 1.0005)
 
-        # PATH B: SLOPPY-BOUNCE (Aligned with 1H EMA25 + EMA9/VWAP bounce)
         tp5 = (h5 + l5 + c5) / 3.0
         vwap = float((tp5 * v5).tail(30).sum() / max(v5.tail(30).sum(), 1e-9))
-        sloppy_l = (price > e25_1h) and (price > e9) and (price >= vwap * 0.999) and (36 <= r_val <= 64) and (price > op1) and (m1 > 0.02) and (vol_x >= 1.15) and (cvd > 0)
-        sloppy_s = (price < e25_1h) and (price < e9) and (price <= vwap * 1.001) and (36 <= r_val <= 64) and (price < op1) and (m1 < -0.02) and (vol_x >= 1.15) and (cvd < 0)
+        sloppy_l = at_5m_top and (adx_v >= 18.0) and (price > e25_1h) and (price > e9) and (price >= vwap * 0.999) and (38 <= r_val <= 64) and (price > op1) and (m1 > 0.02) and (vol_x >= 1.20) and (cvd > 0)
+        sloppy_s = at_5m_bot and (adx_v >= 18.0) and (price < e25_1h) and (price < e9) and (price <= vwap * 1.001) and (36 <= r_val <= 62) and (price < op1) and (m1 < -0.02) and (vol_x >= 1.20) and (cvd < 0)
 
-        cand_l = (trend_l or sloppy_l) and (room_hi >= 0.65) and (m2 >= -0.22)
-        cand_s = (trend_s or sloppy_s) and (room_lo >= 0.65) and (m2 <= 0.22)
+        cand_l = (trend_l or sloppy_l) and (room_hi >= 0.70) and (m2 >= -0.20)
+        cand_s = (trend_s or sloppy_s) and (room_lo >= 0.70) and (m2 <= 0.20)
 
         if cand_l and avg_lv > 0 and avg_sv > 0 and (avg_sv > avg_lv * 1.3): cand_l = False
         if cand_s and avg_lv > 0 and avg_sv > 0 and (avg_lv > avg_sv * 1.3): cand_s = False
@@ -179,17 +180,18 @@ def _eval_hybrid_scalp(c, bn_px, mexc, okx, btc_trend):
         if cand_l and btc_trend == "DOWN": cand_l = False
 
         direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if price >= e25_1h else "SHORT"))
-        safe_ok = cand_l or cand_s
-        mode_tag = ("TREND-WAVE" if (trend_l or trend_s) else "SLOPPY-BOUNCE") if safe_ok else "WATCH"
+        mode_tag = ("TREND-WAVE" if (trend_l or trend_s) else "SLOPPY-BOUNCE") if (cand_l or cand_s) else "WATCH"
 
-        score = 52.0
+        score = 54.0
         score += 10 if adx_v >= 30 else (6 if adx_v >= 20 else 2)
         score += 8 if ((direction == "LONG" and long_c >= 4) or (direction == "SHORT" and short_c >= 4)) else 3
-        score += 8 if vol_x >= 1.35 else (4 if vol_x >= 1.15 else 0)
+        score += 8 if vol_x >= 1.35 else (4 if vol_x >= 1.20 else 0)
         score += 8 if ((direction == "LONG" and m1 > 0 and m2 > 0) or (direction == "SHORT" and m1 < 0 and m2 < 0)) else 0
         score += 5 if ((direction == "LONG" and btc_trend == "UP") or (direction == "SHORT" and btc_trend == "DOWN")) else 0
         score = max(10.0, min(96.0, round(score, 1)))
-        if not safe_ok: score = min(score, 68.0)
+
+        safe_ok = (cand_l or cand_s) and (score >= 76.0)
+        if not safe_ok: score = min(score, 72.0)
 
         r_txt = f"Room:{room_hi:.1f}%H" if direction == "LONG" else f"Room:{room_lo:.1f}%L"
         return {
