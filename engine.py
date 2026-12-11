@@ -40,14 +40,17 @@ def adx_di(high, low, close, period=14):
     return float(adx_s.iloc[-1]), float(pdi.iloc[-1]), float(ndi.iloc[-1])
 
 def fetch_top35_universe():
-    bn_px, mexc, okx = {}, {}, {}
-    for url in [f"{BN_FAPI}/ticker/price", f"{BN_VIS}/ticker/price"]:
-        try:
-            r = requests.get(url, headers=HEADERS, timeout=2.5)
-            if r.status_code == 200:
-                bn_px = {x["symbol"]: float(x["price"]) for x in r.json() if x.get("symbol", "").endswith("USDT")}
-                if bn_px: break
-        except Exception: pass
+    bn_fapi_px, bn_list, mexc, okx = {}, set(), {}, {}
+    try:
+        r = requests.get(f"{BN_FAPI}/ticker/price", headers=HEADERS, timeout=2.0)
+        if r.status_code == 200:
+            bn_fapi_px = {x["symbol"]: float(x["price"]) for x in r.json() if x.get("symbol", "").endswith("USDT")}
+    except Exception: pass
+    try:
+        r = requests.get(f"{BN_VIS}/ticker/price", headers=HEADERS, timeout=2.5)
+        if r.status_code == 200:
+            bn_list = {x["symbol"] for x in r.json() if x.get("symbol", "").endswith("USDT")}
+    except Exception: pass
     try:
         r = requests.get(f"{MEXC_API}/ticker", headers=HEADERS, timeout=4).json()
         for t in r.get("data", []):
@@ -69,7 +72,7 @@ def fetch_top35_universe():
                     bsz, asz = float(t.get("bidSz") or 1), float(t.get("askSz") or 1)
                     okx[base] = {"price": p, "vol": float(t.get("volCcy24h") or 0) * p, "bb": bb, "ba": ba, "obi": bsz / max(asz, 1e-9)}
     except Exception: pass
-    return bn_px, mexc, okx
+    return bn_fapi_px, bn_list, mexc, okx
 
 def fetch_candles(base, bar="5m", limit=80):
     try:
@@ -112,7 +115,7 @@ def fetch_5m_oi_delta(base):
         pass
     return 0.0
 
-def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
+def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
     try:
         time.sleep(0.035)
         df5 = fetch_candles(c["base"], "5m", 70)
@@ -123,7 +126,11 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         bb, ba, obi = od.get("bb", 0.0), od.get("ba", 0.0), od.get("obi", 1.0)
         mexc_d = mexc.get(c["base"], {})
         fund = mexc_d.get("fund", 0.0)
-        live_px = bn_px.get(c["sym"]) or mexc_d.get("price", 0.0) or last_val(df5["close"])
+
+        # Real-time Perpetual Futures price sync (never use lagging Spot index for Futures entry!)
+        okx_perp = last_val(df5["close"])
+        mexc_perp = mexc_d.get("price", 0.0) or okx_perp
+        live_px = bn_fapi_px.get(c["sym"]) or okx_perp
         if live_px <= 0 or bb <= 0: return None
 
         # 1. Strict Spread & Slippage Cap (< 0.03%)
@@ -148,7 +155,8 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         avg_v20 = float(v5.iloc[-22:-2].mean())
         rvol = closed_v / max(avg_v20, 1e-9)
 
-        if abs(live_px - closed_c) / closed_c > 0.0014: return None
+        # Ensure live Perpetual price is still within 0.08% of closed 5m candle (blocks late/already-moved entries!)
+        if abs(live_px - closed_c) / closed_c > 0.0008: return None
 
         atr5 = atr_val(h5, l5, c5, 14)
         atr5_pct = (atr5 / live_px) * 100.0
@@ -166,7 +174,7 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         fund_ok_l = fund <= 0.00035
         fund_ok_s = fund >= -0.00035
 
-        # REGIME A: Trending Breakout / Retest (15m ADX > 21 + Closed 5m Breakout + RVOL >= 1.20x + Steady/Rising OI)
+        # REGIME A: Trending Breakout / Retest
         brk_l = (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o)
         brk_s = (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o)
         ret_l = (closed_l <= e9_5 * 1.001) and (closed_c > e9_5) and (closed_c > closed_o)
@@ -175,7 +183,7 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         trend_mode_l = (adx15 > 21.0) and htf_l and (brk_l or ret_l) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
         trend_mode_s = (adx15 > 21.0) and htf_s and (brk_s or ret_s) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
 
-        # REGIME B: Low-ADX Mean Reversion (15m ADX < 20 -> Fade Bollinger Band extreme on closed 5m reversal)
+        # REGIME B: Low-ADX Mean Reversion (15m ADX < 20)
         mr_l = (adx15 < 20.0) and allow_l and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.0) and (rvol >= 1.15) and (taker_delta > 0) and fund_ok_l
         mr_s = (adx15 < 20.0) and allow_s and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 61.0) and (rvol >= 1.15) and (taker_delta < 0) and fund_ok_s
 
@@ -183,6 +191,9 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         cand_s = trend_mode_s or mr_s
         direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if htf_l else "SHORT"))
         is_l = direction == "LONG"
+
+        # Conservative Perpetual execution price (aligns with Binance Futures bid/ask)
+        exec_px = max(live_px, mexc_perp, ba) if is_l else min(live_px, mexc_perp, bb)
 
         regime_tag = ("5M-BREAKOUT" if (trend_mode_l or trend_mode_s) else "BB-REVERT") if (cand_l or cand_s) else ("TREND-WAIT" if adx15 > 21 else "CHOP-WAIT")
 
@@ -200,7 +211,7 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         if not safe_ok: score = min(score, 72.0)
 
         return {
-            "Symbol": c["sym"], "Price": live_px, "24h Vol ($M)": round(c["vol"] / 1e6, 2),
+            "Symbol": c["sym"], "Price": exec_px, "24h Vol ($M)": round(c["vol"] / 1e6, 2),
             "Direction": direction, "5m RSI": round(atr5_pct, 2), "OB Ratio": round(obi, 2),
             "Funding %": round(fund * 100.0, 4), "Flow Score": round(adx15, 1), "Astro Score": round(oi_delta, 2),
             "Total Score": score, "SAFE": safe_ok, "ATR %": round(atr5_pct, 3),
@@ -210,22 +221,22 @@ def _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s):
         return None
 
 def run_market_scan(mode="Pure Technical"):
-    bn_px, mexc, okx = fetch_top35_universe()
+    bn_fapi_px, bn_list, mexc, okx = fetch_top35_universe()
     cands = []
     for base in set(mexc.keys()) & set(okx.keys()):
         sym = f"{base}USDT"
-        if bn_px and sym not in bn_px: continue
+        if bn_list and sym not in bn_list: continue
         vol = max(mexc[base]["vol"], okx[base]["vol"])
-        p = mexc[base]["price"]
+        p = okx[base]["price"]
         if 0.01 <= p <= 1000.00 and vol >= 12_000_000:
             cands.append({"base": base, "sym": sym, "vol": vol})
     cands = list(sorted(cands, key=lambda x: x["vol"], reverse=True))[:35]
     if not cands: return pd.DataFrame(), None, 0, "No Top-35 liquid Binance pairs found"
 
     allow_l, allow_s, btc_tag = get_btc_15m_guard()
-    src = "+".join([k for k, v in [("BN", bn_px), ("MEXC", mexc), ("OKX", okx)] if v]) or "Live"
+    src = "BN-PERP+OKX+MEXC" if bn_fapi_px else "PERP-SYNC(OKX+MEXC)"
     with ThreadPoolExecutor(max_workers=8) as ex:
-        rows = [res for res in ex.map(lambda c: _eval_quant_scalp(c, bn_px, mexc, okx, allow_l, allow_s), cands) if res is not None]
+        rows = [res for res in ex.map(lambda c: _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s), cands) if res is not None]
 
     if not rows: return pd.DataFrame(), None, len(cands), f"No pairs scored ({src} | {btc_tag})"
     df = pd.DataFrame(rows).sort_values(["SAFE", "Total Score"], ascending=[False, False]).reset_index(drop=True)
