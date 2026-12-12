@@ -84,7 +84,7 @@ def fetch_candles(base, bar="5m", limit=80):
         if len(rows) >= 25: return pd.DataFrame(rows)
     except Exception: pass
     try:
-        mbar = {"5m": "Min5", "15m": "Min15", "30m": "Min30"}.get(bar, "Min5")
+        mbar = {"5m": "Min5", "15m": "Min15", "1H": "Min60"}.get(bar, "Min5")
         r = requests.get(f"{MEXC_API}/kline/{base}_USDT", params={"interval": mbar}, headers=HEADERS, timeout=4).json().get("data", {})
         return pd.DataFrame({"open": r.get("open", [])[-limit:], "high": r.get("high", [])[-limit:], "low": r.get("low", [])[-limit:], "close": r.get("close", [])[-limit:], "volume": r.get("vol", [])[-limit:]}, dtype=float)
     except Exception:
@@ -92,15 +92,18 @@ def fetch_candles(base, bar="5m", limit=80):
 def get_btc_15m_guard():
     try:
         btc15 = fetch_candles("BTC", "15m", 35)
-        if len(btc15) >= 25:
-            c = btc15["close"]
-            bp = last_val(c)
-            e21 = last_val(ema_s(c, 21))
-            chg_15m = ((bp - float(c.iloc[-2])) / float(c.iloc[-2])) * 100.0
-            allow_l = (chg_15m > -0.45) and (bp >= e21 * 0.996)
-            allow_s = (chg_15m < 0.45) and (bp <= e21 * 1.004)
-            tag = f"BTC:{chg_15m:+.2f}%"
-            return allow_l, allow_s, tag
+        btc1h = fetch_candles("BTC", "1H", 35)
+        if len(btc15) >= 25 and len(btc1h) >= 25:
+            c15, c1h = btc15["close"], btc1h["close"]
+            bp = last_val(c1h)
+            e21_15 = last_val(ema_s(c15, 21))
+            e21_1h = last_val(ema_s(c1h, 21))
+            chg_15m = ((bp - float(c15.iloc[-2])) / float(c15.iloc[-2])) * 100.0
+            # Block SHORTs when BTC is above 1H EMA21 (bullish session); block LONGs when BTC is below 1H EMA21
+            allow_l = (bp > e21_1h) and (chg_15m > -0.40) and (bp >= e21_15 * 0.997)
+            allow_s = (bp < e21_1h) and (chg_15m < 0.40) and (bp <= e21_15 * 1.003)
+            bias = "BULL" if allow_l else ("BEAR" if allow_s else "MIXED")
+            return allow_l, allow_s, f"BTC:{bias}({chg_15m:+.2f}%)"
     except Exception:
         pass
     return True, True, "BTC:OK"
@@ -120,7 +123,8 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         time.sleep(0.035)
         df5 = fetch_candles(c["base"], "5m", 70)
         df15 = fetch_candles(c["base"], "15m", 70)
-        if len(df5) < 40 or len(df15) < 60: return None
+        df1h = fetch_candles(c["base"], "1H", 60)
+        if len(df5) < 40 or len(df15) < 60 or len(df1h) < 52: return None
 
         od = okx.get(c["base"], {})
         bb, ba, obi = od.get("bb", 0.0), od.get("ba", 0.0), od.get("obi", 1.0)
@@ -132,20 +136,20 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         live_px = bn_fapi_px.get(c["sym"]) or okx_perp
         if live_px <= 0 or bb <= 0: return None
 
-        # 1. Spread & Slippage Check (tracked for SAFE trigger without hiding coins from the matrix)
         spread_pct = ((ba - bb) / bb) * 100.0
 
-        # 2. 15m Higher-Timeframe Structure (15m EMA21 vs EMA55 + 15m VWAP + 15m ADX)
+        # 1H & 15m Multi-Timeframe Trend Alignment (Blocks shorting above 1H EMA50 like ALGO & LTC!)
+        e50_1h = last_val(ema_s(df1h["close"], 50))
         c15, h15, l15, v15 = df15["close"], df15["high"], df15["low"], df15["volume"]
         e21_15, e55_15 = last_val(ema_s(c15, 21)), last_val(ema_s(c15, 55))
         tp15 = (h15 + l15 + c15) / 3.0
         vwap15 = float((tp15 * v15).tail(24).sum() / max(v15.tail(24).sum(), 1e-9))
         adx15, pdi15, mdi15 = adx_di(h15, l15, c15, 14)
 
-        htf_l = allow_l and (live_px > vwap15) and (e21_15 > e55_15)
-        htf_s = allow_s and (live_px < vwap15) and (e21_15 < e55_15)
+        htf_l = allow_l and (live_px > e50_1h) and (live_px > vwap15) and (e21_15 > e55_15)
+        htf_s = allow_s and (live_px < e50_1h) and (live_px < vwap15) and (e21_15 < e55_15)
 
-        # 3. Closed 5m Candle Confirmation (iloc[-2] = last COMPLETED 5m bar)
+        # Closed 5m Candle Confirmation
         c5, h5, l5, o5, v5 = df5["close"], df5["high"], df5["low"], df5["open"], df5["volume"]
         closed_c, closed_o = float(c5.iloc[-2]), float(o5.iloc[-2])
         closed_h, closed_l = float(h5.iloc[-2]), float(l5.iloc[-2])
@@ -165,13 +169,12 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         std_bb5 = c5.rolling(20).std()
         bb_up5, bb_dn5 = float((mid_bb5 + 2.0 * std_bb5).iloc[-2]), float((mid_bb5 - 2.0 * std_bb5).iloc[-2])
 
-        # 4. Futures Microstructure: 5m Open Interest Delta + Taker Aggression + Funding Guard
         oi_delta = fetch_5m_oi_delta(c["base"])
         taker_delta = float(((c5 - o5).apply(np.sign) * v5).iloc[-4:-1].sum())
         fund_ok_l = fund <= 0.00035
         fund_ok_s = fund >= -0.00035
 
-        # REGIME A: Trending Breakout / Retest
+        # REGIME A: Trending Breakout / Retest (Strictly aligned with 1H EMA50 & 15m trend)
         brk_l = (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o)
         brk_s = (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o)
         ret_l = (closed_l <= e9_5 * 1.001) and (closed_c > e9_5) and (closed_c > closed_o)
@@ -180,17 +183,16 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         trend_mode_l = (adx15 > 21.0) and htf_l and (brk_l or ret_l) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
         trend_mode_s = (adx15 > 21.0) and htf_s and (brk_s or ret_s) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
 
-        # REGIME B: Low-ADX Mean Reversion (15m ADX < 20)
-        mr_l = (adx15 < 20.0) and allow_l and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.0) and (rvol >= 1.15) and (taker_delta > 0) and fund_ok_l
-        mr_s = (adx15 < 20.0) and allow_s and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 61.0) and (rvol >= 1.15) and (taker_delta < 0) and fund_ok_s
+        # REGIME B: Low-ADX Mean Reversion (Must also respect 1H EMA50 & BTC regime so we never fade bull rallies!)
+        mr_l = (adx15 < 20.0) and allow_l and (live_px > e50_1h) and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.0) and (rvol >= 1.15) and (taker_delta > 0) and fund_ok_l
+        mr_s = (adx15 < 20.0) and allow_s and (live_px < e50_1h) and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 61.0) and (rvol >= 1.15) and (taker_delta < 0) and fund_ok_s
 
         cand_l = trend_mode_l or mr_l
         cand_s = trend_mode_s or mr_s
-        direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if htf_l else "SHORT"))
+        direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if live_px >= e50_1h else "SHORT"))
         is_l = direction == "LONG"
 
         exec_px = max(live_px, mexc_perp, ba) if is_l else min(live_px, mexc_perp, bb)
-
         regime_tag = ("5M-BREAKOUT" if (trend_mode_l or trend_mode_s) else "BB-REVERT") if (cand_l or cand_s) else ("TREND-WAIT" if adx15 > 21 else "CHOP-WAIT")
 
         score = 52.0
