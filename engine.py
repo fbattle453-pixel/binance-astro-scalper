@@ -127,15 +127,13 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         mexc_d = mexc.get(c["base"], {})
         fund = mexc_d.get("fund", 0.0)
 
-        # Real-time Perpetual Futures price sync (never use lagging Spot index for Futures entry!)
         okx_perp = last_val(df5["close"])
         mexc_perp = mexc_d.get("price", 0.0) or okx_perp
         live_px = bn_fapi_px.get(c["sym"]) or okx_perp
         if live_px <= 0 or bb <= 0: return None
 
-        # 1. Strict Spread & Slippage Cap (< 0.03%)
+        # 1. Spread & Slippage Check (tracked for SAFE trigger without hiding coins from the matrix)
         spread_pct = ((ba - bb) / bb) * 100.0
-        if spread_pct > 0.03: return None
 
         # 2. 15m Higher-Timeframe Structure (15m EMA21 vs EMA55 + 15m VWAP + 15m ADX)
         c15, h15, l15, v15 = df15["close"], df15["high"], df15["low"], df15["volume"]
@@ -155,12 +153,11 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         avg_v20 = float(v5.iloc[-22:-2].mean())
         rvol = closed_v / max(avg_v20, 1e-9)
 
-        # Ensure live Perpetual price is still within 0.08% of closed 5m candle (blocks late/already-moved entries!)
-        if abs(live_px - closed_c) / closed_c > 0.0008: return None
+        slip_ok = (spread_pct <= 0.06) and (abs(live_px - closed_c) / closed_c <= 0.0015)
 
         atr5 = atr_val(h5, l5, c5, 14)
         atr5_pct = (atr5 / live_px) * 100.0
-        if not (0.20 <= atr5_pct <= 1.25): return None
+        if not (0.15 <= atr5_pct <= 1.35): return None
 
         rsi5 = rsi_val(c5, 14)
         e9_5 = float(ema_s(c5, 9).iloc[-2])
@@ -192,7 +189,6 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if htf_l else "SHORT"))
         is_l = direction == "LONG"
 
-        # Conservative Perpetual execution price (aligns with Binance Futures bid/ask)
         exec_px = max(live_px, mexc_perp, ba) if is_l else min(live_px, mexc_perp, bb)
 
         regime_tag = ("5M-BREAKOUT" if (trend_mode_l or trend_mode_s) else "BB-REVERT") if (cand_l or cand_s) else ("TREND-WAIT" if adx15 > 21 else "CHOP-WAIT")
@@ -207,7 +203,7 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         if (is_l and taker_delta > 0) or (not is_l and taker_delta < 0): score += 6
         score = min(98.0, round(score, 1))
 
-        safe_ok = (cand_l or cand_s) and (score >= 78.0)
+        safe_ok = slip_ok and (cand_l or cand_s) and (score >= 78.0)
         if not safe_ok: score = min(score, 72.0)
 
         return {
