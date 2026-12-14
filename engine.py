@@ -39,10 +39,10 @@ def adx_di(high, low, close, period=14):
     adx_s = dx.ewm(alpha=1/period, adjust=False).mean()
     return float(adx_s.iloc[-1]), float(pdi.iloc[-1]), float(ndi.iloc[-1])
 
-def fetch_top35_universe():
+def fetch_top45_universe():
     bn_fapi_px, bn_list, mexc, okx = {}, set(), {}, {}
     try:
-        r = requests.get(f"{BN_FAPI}/ticker/price", headers=HEADERS, timeout=2.0)
+        r = requests.get(f"{BN_FAPI}/ticker/price", headers=HEADERS, timeout=2.5)
         if r.status_code == 200:
             bn_fapi_px = {x["symbol"]: float(x["price"]) for x in r.json() if x.get("symbol", "").endswith("USDT")}
     except Exception: pass
@@ -58,7 +58,14 @@ def fetch_top35_universe():
             if sym.endswith("_USDT"):
                 base = sym.replace("_USDT", "")
                 if base not in EXCLUDE and not base.startswith("1000"):
-                    mexc[base] = {"price": float(t.get("lastPrice") or 0), "vol": float(t.get("amount24") or 0), "fund": float(t.get("fundingRate") or 0)}
+                    p = float(t.get("lastPrice") or 0)
+                    mexc[base] = {
+                        "price": p,
+                        "vol": float(t.get("amount24") or 0),
+                        "fund": float(t.get("fundingRate") or 0),
+                        "h24": float(t.get("high24Price") or p),
+                        "l24": float(t.get("lower24Price") or p)
+                    }
     except Exception: pass
     try:
         r = requests.get(f"{OKX_API}/market/tickers", params={"instType": "SWAP"}, headers=HEADERS, timeout=4).json()
@@ -70,7 +77,14 @@ def fetch_top35_universe():
                     p = float(t.get("last") or 0)
                     bb, ba = float(t.get("bidPx") or p), float(t.get("askPx") or p)
                     bsz, asz = float(t.get("bidSz") or 1), float(t.get("askSz") or 1)
-                    okx[base] = {"price": p, "vol": float(t.get("volCcy24h") or 0) * p, "bb": bb, "ba": ba, "obi": bsz / max(asz, 1e-9)}
+                    okx[base] = {
+                        "price": p,
+                        "vol": float(t.get("volCcy24h") or 0) * p,
+                        "bb": bb, "ba": ba,
+                        "obi": bsz / max(asz, 1e-9),
+                        "h24": float(t.get("high24h") or p),
+                        "l24": float(t.get("low24h") or p)
+                    }
     except Exception: pass
     return bn_fapi_px, bn_list, mexc, okx
 
@@ -89,6 +103,7 @@ def fetch_candles(base, bar="5m", limit=80):
         return pd.DataFrame({"open": r.get("open", [])[-limit:], "high": r.get("high", [])[-limit:], "low": r.get("low", [])[-limit:], "close": r.get("close", [])[-limit:], "volume": r.get("vol", [])[-limit:]}, dtype=float)
     except Exception:
         return pd.DataFrame()
+
 def get_btc_15m_guard():
     try:
         btc15 = fetch_candles("BTC", "15m", 35)
@@ -99,15 +114,14 @@ def get_btc_15m_guard():
             e21_15 = last_val(ema_s(c15, 21))
             e21_1h = last_val(ema_s(c1h, 21))
             chg_15m = ((bp - float(c15.iloc[-2])) / float(c15.iloc[-2])) * 100.0
-            # Block SHORTs when BTC is above 1H EMA21 (bullish session); block LONGs when BTC is below 1H EMA21
-            allow_l = (bp > e21_1h) and (chg_15m > -0.40) and (bp >= e21_15 * 0.997)
-            allow_s = (bp < e21_1h) and (chg_15m < 0.40) and (bp <= e21_15 * 1.003)
+            # Tightened ±0.08% 15m momentum guard so shorts never fire during a BTC bounce
+            allow_l = (bp > e21_1h) and (chg_15m >= -0.08) and (bp >= e21_15 * 0.997)
+            allow_s = (bp < e21_1h) and (chg_15m <= 0.08) and (bp <= e21_15 * 1.003)
             bias = "BULL" if allow_l else ("BEAR" if allow_s else "MIXED")
             return allow_l, allow_s, f"BTC:{bias}({chg_15m:+.2f}%)"
     except Exception:
         pass
     return True, True, "BTC:OK"
-
 def fetch_5m_oi_delta(base):
     try:
         r = requests.get(f"{OKX_API}/rubik/stat/contracts/open-interest-history", params={"instId": f"{base}-USDT-SWAP", "period": "5m"}, headers=HEADERS, timeout=3).json().get("data", [])
@@ -120,7 +134,7 @@ def fetch_5m_oi_delta(base):
 
 def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
     try:
-        time.sleep(0.035)
+        time.sleep(0.03)
         df5 = fetch_candles(c["base"], "5m", 70)
         df15 = fetch_candles(c["base"], "15m", 70)
         df1h = fetch_candles(c["base"], "1H", 60)
@@ -138,7 +152,15 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
 
         spread_pct = ((ba - bb) / bb) * 100.0
 
-        # 1H & 15m Multi-Timeframe Trend Alignment (Blocks shorting above 1H EMA50 like ALGO & LTC!)
+        # Guard 1: 24h Room-to-Target Check (Requires >= 1.2% clearance to 24h High/Low)
+        h24 = max(od.get("h24", live_px), mexc_d.get("h24", live_px), float(df1h["high"].tail(24).max()))
+        l24 = min(od.get("l24", live_px), mexc_d.get("l24", live_px), float(df1h["low"].tail(24).min()))
+        room_up_pct = ((h24 - live_px) / live_px) * 100.0
+        room_dn_pct = ((live_px - l24) / live_px) * 100.0
+        room_ok_l = room_up_pct >= 1.20
+        room_ok_s = room_dn_pct >= 1.20
+
+        # 1H & 15m Multi-Timeframe Trend Alignment (with 0.15% VWAP pullback buffer)
         e50_1h = last_val(ema_s(df1h["close"], 50))
         c15, h15, l15, v15 = df15["close"], df15["high"], df15["low"], df15["volume"]
         e21_15, e55_15 = last_val(ema_s(c15, 21)), last_val(ema_s(c15, 55))
@@ -146,8 +168,8 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         vwap15 = float((tp15 * v15).tail(24).sum() / max(v15.tail(24).sum(), 1e-9))
         adx15, pdi15, mdi15 = adx_di(h15, l15, c15, 14)
 
-        htf_l = allow_l and (live_px > e50_1h) and (live_px > vwap15) and (e21_15 > e55_15)
-        htf_s = allow_s and (live_px < e50_1h) and (live_px < vwap15) and (e21_15 < e55_15)
+        htf_l = allow_l and room_ok_l and (live_px > e50_1h) and (live_px >= vwap15 * 0.9985) and (e21_15 > e55_15)
+        htf_s = allow_s and room_ok_s and (live_px < e50_1h) and (live_px <= vwap15 * 1.0015) and (e21_15 < e55_15)
 
         # Closed 5m Candle Confirmation
         c5, h5, l5, o5, v5 = df5["close"], df5["high"], df5["low"], df5["open"], df5["volume"]
@@ -165,71 +187,83 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
 
         rsi5 = rsi_val(c5, 14)
         e9_5 = float(ema_s(c5, 9).iloc[-2])
+        e21_5 = float(ema_s(c5, 21).iloc[-2])
         mid_bb5 = c5.rolling(20).mean()
         std_bb5 = c5.rolling(20).std()
         bb_up5, bb_dn5 = float((mid_bb5 + 2.0 * std_bb5).iloc[-2]), float((mid_bb5 - 2.0 * std_bb5).iloc[-2])
+
+        # Guard 2: Anti-Chase Extension Cap (Never chase breakouts > 1.8x ATR from 5m EMA9)
+        not_chasing = abs(closed_c - e9_5) <= (1.80 * atr5)
 
         oi_delta = fetch_5m_oi_delta(c["base"])
         taker_delta = float(((c5 - o5).apply(np.sign) * v5).iloc[-4:-1].sum())
         fund_ok_l = fund <= 0.00035
         fund_ok_s = fund >= -0.00035
 
-        # REGIME A: Trending Breakout / Retest (Strictly aligned with 1H EMA50 & 15m trend)
-        brk_l = (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o)
-        brk_s = (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o)
-        ret_l = (closed_l <= e9_5 * 1.001) and (closed_c > e9_5) and (closed_c > closed_o)
-        ret_s = (closed_h >= e9_5 * 0.999) and (closed_c < e9_5) and (closed_c < closed_o)
+        # REGIME A: Trending Breakout, EMA9 Retest, OR EMA21 Trend Pullback
+        brk_l = not_chasing and (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o)
+        brk_s = not_chasing and (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o)
+        ret_l = (closed_l <= e9_5 * 1.0012) and (closed_c > e9_5) and (closed_c > closed_o)
+        ret_s = (closed_h >= e9_5 * 0.9988) and (closed_c < e9_5) and (closed_c < closed_o)
+        pb_l = (adx15 > 22.0) and (e9_5 > e21_5) and (closed_l <= e21_5 * 1.0012) and (closed_c > e21_5) and (closed_c > closed_o)
+        pb_s = (adx15 > 22.0) and (e9_5 < e21_5) and (closed_h >= e21_5 * 0.9988) and (closed_c < e21_5) and (closed_c < closed_o)
 
-        trend_mode_l = (adx15 > 21.0) and htf_l and (brk_l or ret_l) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
-        trend_mode_s = (adx15 > 21.0) and htf_s and (brk_s or ret_s) and (rvol >= 1.20) and (oi_delta >= -0.05) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
+        trend_mode_l = (adx15 > 19.0) and htf_l and (brk_l or ret_l or pb_l) and (rvol >= 1.05) and (oi_delta >= -0.05) and (taker_delta > 0) and fund_ok_l and (40.0 <= rsi5 <= 68.0)
+        trend_mode_s = (adx15 > 19.0) and htf_s and (brk_s or ret_s or pb_s) and (rvol >= 1.05) and (oi_delta >= -0.05) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 60.0)
 
-        # REGIME B: Low-ADX Mean Reversion (Must also respect 1H EMA50 & BTC regime so we never fade bull rallies!)
-        mr_l = (adx15 < 20.0) and allow_l and (live_px > e50_1h) and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.0) and (rvol >= 1.15) and (taker_delta > 0) and fund_ok_l
-        mr_s = (adx15 < 20.0) and allow_s and (live_px < e50_1h) and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 61.0) and (rvol >= 1.15) and (taker_delta < 0) and fund_ok_s
-
+        # REGIME B: Low-ADX Mean Reversion (With 24h Room-to-Target & 1H EMA50 alignment)
+        mr_l = (adx15 < 20.0) and allow_l and room_ok_l and (live_px > e50_1h) and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.0) and (rvol >= 1.10) and (taker_delta > 0) and fund_ok_l
+        mr_s = (adx15 < 20.0) and allow_s and room_ok_s and (live_px < e50_1h) and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 61.0) and (rvol >= 1.10) and (taker_delta < 0) and fund_ok_s
         cand_l = trend_mode_l or mr_l
         cand_s = trend_mode_s or mr_s
         direction = "LONG" if cand_l else ("SHORT" if cand_s else ("LONG" if live_px >= e50_1h else "SHORT"))
         is_l = direction == "LONG"
 
         exec_px = max(live_px, mexc_perp, ba) if is_l else min(live_px, mexc_perp, bb)
-        regime_tag = ("5M-BREAKOUT" if (trend_mode_l or trend_mode_s) else "BB-REVERT") if (cand_l or cand_s) else ("TREND-WAIT" if adx15 > 21 else "CHOP-WAIT")
+        if trend_mode_l or trend_mode_s:
+            regime_tag = "5M-BREAKOUT" if (brk_l or brk_s) else ("5M-RETEST" if (ret_l or ret_s) else "5M-PULLBACK")
+        elif mr_l or mr_s:
+            regime_tag = "BB-REVERT"
+        else:
+            regime_tag = "TREND-WAIT" if adx15 > 19.0 else "CHOP-WAIT"
 
         score = 52.0
         if (is_l and htf_l) or (not is_l and htf_s): score += 14
         if adx15 > 21.0: score += 10
-        if rvol >= 1.35: score += 10
-        elif rvol >= 1.20: score += 6
+        elif adx15 > 19.0: score += 7
+        if rvol >= 1.30: score += 10
+        elif rvol >= 1.05: score += 6
         if oi_delta > 0.02: score += 8
         elif oi_delta >= -0.05: score += 4
         if (is_l and taker_delta > 0) or (not is_l and taker_delta < 0): score += 6
         score = min(98.0, round(score, 1))
 
-        safe_ok = slip_ok and (cand_l or cand_s) and (score >= 78.0)
+        safe_ok = slip_ok and (cand_l or cand_s) and (score >= 76.0)
         if not safe_ok: score = min(score, 72.0)
 
+        room_disp = room_up_pct if is_l else room_dn_pct
         return {
             "Symbol": c["sym"], "Price": exec_px, "24h Vol ($M)": round(c["vol"] / 1e6, 2),
             "Direction": direction, "5m RSI": round(atr5_pct, 2), "OB Ratio": round(obi, 2),
             "Funding %": round(fund * 100.0, 4), "Flow Score": round(adx15, 1), "Astro Score": round(oi_delta, 2),
             "Total Score": score, "SAFE": safe_ok, "ATR %": round(atr5_pct, 3),
-            "Astro Note": f"{regime_tag} | 15mADX:{adx15:.0f} | RVOL:{rvol:.1f}x | OIΔ:{oi_delta:+.2f}%"
+            "Astro Note": f"{regime_tag} | 15mADX:{adx15:.0f} | RVOL:{rvol:.1f}x | Room:{room_disp:.1f}% | OIΔ:{oi_delta:+.2f}%"
         }
     except Exception:
         return None
 
 def run_market_scan(mode="Pure Technical"):
-    bn_fapi_px, bn_list, mexc, okx = fetch_top35_universe()
+    bn_fapi_px, bn_list, mexc, okx = fetch_top45_universe()
     cands = []
     for base in set(mexc.keys()) & set(okx.keys()):
         sym = f"{base}USDT"
         if bn_list and sym not in bn_list: continue
         vol = max(mexc[base]["vol"], okx[base]["vol"])
         p = okx[base]["price"]
-        if 0.01 <= p <= 1000.00 and vol >= 12_000_000:
+        if 0.01 <= p <= 1000.00 and vol >= 8_000_000:
             cands.append({"base": base, "sym": sym, "vol": vol})
-    cands = list(sorted(cands, key=lambda x: x["vol"], reverse=True))[:35]
-    if not cands: return pd.DataFrame(), None, 0, "No Top-35 liquid Binance pairs found"
+    cands = list(sorted(cands, key=lambda x: x["vol"], reverse=True))[:45]
+    if not cands: return pd.DataFrame(), None, 0, "No Top-45 liquid Binance pairs found"
 
     allow_l, allow_s, btc_tag = get_btc_15m_guard()
     src = "BN-PERP+OKX+MEXC" if bn_fapi_px else "PERP-SYNC(OKX+MEXC)"
