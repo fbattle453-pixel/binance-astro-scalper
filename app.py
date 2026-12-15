@@ -32,13 +32,29 @@ def fmt_price(p):
 def play_chime():
     components.html("""<script>try{const c=new(window.AudioContext||window.webkitAudioContext)();const o=c.createOscillator(),g=c.createGain();o.type='triangle';o.frequency.setValueAtTime(880,c.currentTime);o.frequency.setValueAtTime(1174.66,c.currentTime+0.12);g.gain.setValueAtTime(0.25,c.currentTime);g.gain.exponentialRampToValueAtTime(0.001,c.currentTime+0.4);o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+0.4);}catch(e){}</script>""", height=0)
 
-def send_telegram(msg):
-    tk, cid = st.secrets.get("TELEGRAM_TOKEN", ""), st.secrets.get("TELEGRAM_CHAT_ID", "")
-    if tk and cid:
-        try:
-            requests.post(f"https://telegram.org{tk}/sendMessage", json={"chat_id": cid, "text": msg, "parse_mode": "Markdown"}, timeout=4)
-        except Exception:
-            pass
+def send_telegram(msg, show_feedback=False):
+    tk = str(st.secrets.get("TELEGRAM_BOT_TOKEN", "") or st.secrets.get("TELEGRAM_TOKEN", "")).strip()
+    cid = str(st.secrets.get("TELEGRAM_CHAT_ID", "")).strip()
+    if not tk or not cid:
+        if show_feedback:
+            st.sidebar.error("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Secrets.")
+        return False
+    try:
+        r = requests.post(
+            f"https://telegram.org{tk}/sendMessage",
+            json={"chat_id": cid, "text": msg, "parse_mode": "Markdown"},
+            timeout=6
+        )
+        if r.status_code == 200:
+            if show_feedback:
+                st.sidebar.success("✅ Test alert sent to Telegram!")
+            return True
+        elif show_feedback:
+            st.sidebar.error(f"Telegram Error ({r.status_code}): {r.text}")
+    except Exception as e:
+        if show_feedback:
+            st.sidebar.error(f"Connection Error: {e}")
+    return False
 
 with st.sidebar:
     st.header("🛡️ Risk & Sizing Guard")
@@ -47,6 +63,12 @@ with st.sidebar:
     risk_pct = st.slider("Max Risk Per Trade (%)", 0.5, 5.0, 2.0, 0.5)
     margin_mode = st.selectbox("Margin Mode", ["Auto-Risk (Recommended)", "Fixed $20 USDT", "Fixed $50 USDT"])
     lev_choice = st.selectbox("Isolated Leverage", [20, 30], index=0)
+
+    st.divider()
+    st.subheader("📲 Telegram Alerts")
+    if st.button("🔔 Send Test Telegram Alert", use_container_width=True):
+        play_chime()
+        send_telegram("✅ *Binance Futures Quant Scalp Terminal*\nTelegram alerts & audio chime are active!", show_feedback=True)
 
     st.divider()
     st.subheader("🧪 Live Trade Tracker")
@@ -68,7 +90,7 @@ with st.sidebar:
 st.title("⚡ Binance Futures Quant Scalp Terminal")
 st.caption("Real-Time Multi-Exchange Perp Sync • Adaptive ATR Stop-Loss (0.55%–0.90%) • Single 100% Take-Profit")
 
-b1, b2, _ = st.columns([1.2, 1.2, 3.6])
+b1, b2, _ = st.columns([1.2, 1.2, 4])
 if b1.button("▶️ Start Scanner", type="primary", use_container_width=True, disabled=st.session_state.scanner_running):
     st.session_state.scanner_running = True
     st.rerun()
