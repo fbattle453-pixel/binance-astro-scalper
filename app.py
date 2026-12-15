@@ -4,6 +4,8 @@ from engine import run_market_scan
 
 st.set_page_config(page_title="Binance Futures Quant Scalp", page_icon="⚡", layout="wide")
 
+TG_BASE = "https" + chr(58) + chr(47) + chr(47) + chr(46).join(["api", "telegram", "org"]) + "/bot"
+
 @st.cache_resource
 def get_token_lock():
     return {"last_symbol": None, "cooldowns": {}}
@@ -41,7 +43,7 @@ def send_telegram(msg, show_feedback=False):
         return False
     try:
         r = requests.post(
-            f"https://telegram.org{tk}/sendMessage",
+            f"{TG_BASE}{tk}/sendMessage",
             json={"chat_id": cid, "text": msg, "parse_mode": "Markdown"},
             timeout=6
         )
@@ -51,9 +53,9 @@ def send_telegram(msg, show_feedback=False):
             return True
         elif show_feedback:
             st.sidebar.error(f"Telegram Error ({r.status_code}): {r.text}")
-    except Exception as e:
+    except Exception:
         if show_feedback:
-            st.sidebar.error(f"Connection Error: {e}")
+            st.sidebar.error("Connection Error: Could not reach Telegram API.")
     return False
 
 with st.sidebar:
@@ -196,13 +198,13 @@ def live_scanner_panel():
                 TOKEN_LOCK["cooldowns"][sym_key] = now_t + 1800
                 play_chime()
                 msg = (
-                    f"⚡ *QUANT SCALP SIGNAL (PERP-SYNC)*\n"
-                    f"🪙 `{signal['symbol']}` | {dir_icon} ({signal['score']}%)\n"
-                    f"⚙️ *{lev_choice}x Isolated* | Margin: `${rec_margin:.2f}`\n"
-                    f"💵 Entry: `{fmt_price(signal['entry'])}`\n"
-                    f"🎯 Take-Profit (100% Exit): `{fmt_price(signal['tp1'])}` (+{signal['tp_pct']}%)\n"
-                    f"🛑 Stop-Loss: `{fmt_price(signal['sl'])}` (-{signal['sl_pct']}%)\n"
-                    f"⏳ Expected Hold: `~{signal['hold_mins']}m` | Close By: `{signal['close_pkt']}`"
+                    f"\u26a1 *QUANT SCALP SIGNAL (PERP-SYNC)*\n"
+                    f"Pair: `{signal['symbol']}` | {signal['direction']} ({signal['score']}%)\n"
+                    f"Leverage: *{lev_choice}x Isolated* | Margin: `${rec_margin:.2f}`\n"
+                    f"Entry: `{fmt_price(signal['entry'])}`\n"
+                    f"Take-Profit (100% Exit): `{fmt_price(signal['tp1'])}` (+{signal['tp_pct']}%)\n"
+                    f"Stop-Loss: `{fmt_price(signal['sl'])}` (-{signal['sl_pct']}%)\n"
+                    f"Expected Hold: `~{signal['hold_mins']}m` | Close By: `{signal['close_pkt']}`"
                 )
                 send_telegram(msg)
 
