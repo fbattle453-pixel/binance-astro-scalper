@@ -106,16 +106,23 @@ def fetch_candles(base, bar="5m", limit=80):
 
 def get_btc_15m_guard():
     try:
+        btc5 = fetch_candles("BTC", "5m", 30)
         btc15 = fetch_candles("BTC", "15m", 35)
         btc1h = fetch_candles("BTC", "1H", 35)
-        if len(btc15) >= 25 and len(btc1h) >= 25:
-            c15, c1h = btc15["close"], btc1h["close"]
-            bp = last_val(c1h)
+        if len(btc5) >= 25 and len(btc15) >= 25 and len(btc1h) >= 25:
+            c5, o5 = btc5["close"], btc5["open"]
+            c15, h15, l15, v15 = btc15["close"], btc15["high"], btc15["low"], btc15["volume"]
+            c1h = btc1h["close"]
+            bp = last_val(c5)
             e21_15 = last_val(ema_s(c15, 21))
             e21_1h = last_val(ema_s(c1h, 21))
+            tp15 = (h15 + l15 + c15) / 3.0
+            vwap15 = float((tp15 * v15).tail(24).sum() / max(v15.tail(24).sum(), 1e-9))
             chg_15m = ((bp - float(c15.iloc[-2])) / float(c15.iloc[-2])) * 100.0
-            allow_l = (bp > e21_1h) and (chg_15m >= -0.08) and (bp >= e21_15 * 0.997)
-            allow_s = (bp < e21_1h) and (chg_15m <= 0.08) and (bp <= e21_15 * 1.003)
+            btc_5m_green = float(c5.iloc[-2]) >= float(o5.iloc[-2])
+            btc_5m_red = float(c5.iloc[-2]) <= float(o5.iloc[-2])
+            allow_l = (bp > e21_1h) and (bp >= vwap15) and (bp >= e21_15) and (chg_15m >= -0.04) and btc_5m_green
+            allow_s = (bp < e21_1h) and (bp <= vwap15) and (bp <= e21_15) and (chg_15m <= 0.04) and btc_5m_red
             bias = "BULL" if allow_l else ("BEAR" if allow_s else "MIXED")
             return allow_l, allow_s, f"BTC:{bias}({chg_15m:+.2f}%)"
     except Exception:
@@ -125,7 +132,11 @@ def fetch_5m_oi_delta(base):
     try:
         r = requests.get(f"{OKX_API}/rubik/stat/contracts/open-interest-history", params={"instId": f"{base}-USDT-SWAP", "period": "5m"}, headers=HEADERS, timeout=2.5).json().get("data", [])
         if len(r) >= 4:
-            oi_now, oi_15m = float(r[0][1]), float(r[3][1])
+            it = iter(r)
+            row0 = next(it); next(it); next(it); row3 = next(it)
+            it0, it3 = iter(row0), iter(row3)
+            next(it0); oi_now = float(next(it0))
+            next(it3); oi_15m = float(next(it3))
             return ((oi_now - oi_15m) / max(oi_15m, 1e-9)) * 100.0
     except Exception:
         pass
@@ -167,7 +178,7 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         room_ok_l = room_up_pct >= 1.20
         room_ok_s = room_dn_pct >= 1.20
 
-        # 1H & 15m Multi-Timeframe Trend Alignment (with 0.15% VWAP pullback buffer)
+        # 1H & 15m Multi-Timeframe Trend Alignment
         e50_1h = last_val(ema_s(df1h["close"], 50))
         c15, h15, l15, v15 = df15["close"], df15["high"], df15["low"], df15["volume"]
         e21_15, e55_15 = last_val(ema_s(c15, 21)), last_val(ema_s(c15, 55))
@@ -175,8 +186,10 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         vwap15 = float((tp15 * v15).tail(24).sum() / max(v15.tail(24).sum(), 1e-9))
         adx15, pdi15, mdi15 = adx_di(h15, l15, c15, 14)
 
-        htf_l = allow_l and room_ok_l and (live_px > e50_1h) and (live_px >= vwap15 * 0.9985) and (e21_15 > e55_15)
-        htf_s = allow_s and room_ok_s and (live_px < e50_1h) and (live_px <= vwap15 * 1.0015) and (e21_15 < e55_15)
+        htf_bull = (live_px > e50_1h) and (live_px >= vwap15)
+        htf_bear = (live_px < e50_1h) and (live_px <= vwap15)
+        htf_l = allow_l and room_ok_l and htf_bull and (e21_15 > e55_15)
+        htf_s = allow_s and room_ok_s and htf_bear and (e21_15 < e55_15)
 
         # Closed 5m Candle Confirmation
         c5, h5, l5, o5, v5 = df5["close"], df5["high"], df5["low"], df5["open"], df5["volume"]
@@ -211,7 +224,7 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         fund_ok_l = fund <= 0.00035
         fund_ok_s = fund >= -0.00035
 
-        # REGIME A: Trending Breakout, EMA9 Retest, EMA21 Pullback, OR 5m VWAP Bounce (with LH/HL check)
+        # REGIME A: Trending Breakout, EMA9 Retest, EMA21 Pullback, OR 5m VWAP Bounce
         brk_l = not_chasing and (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o)
         brk_s = not_chasing and (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o)
         ret_l = (closed_l <= e9_5 * 1.0012) and (closed_c > e9_5) and (closed_c > closed_o) and (closed_l > prev_l)
@@ -221,12 +234,12 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         vwap_l = (closed_l <= vwap5 * 1.0010) and (closed_c > vwap5) and (closed_c > closed_o) and (closed_l > prev_l)
         vwap_s = (closed_h >= vwap5 * 0.9990) and (closed_c < vwap5) and (closed_c < closed_o) and (closed_h < prev_h)
 
-        trend_mode_l = (adx15 > 17.5) and htf_l and (brk_l or ret_l or pb_l or vwap_l) and (rvol >= 1.02) and (oi_delta >= -0.05) and (taker_delta > 0) and fund_ok_l and (40.0 <= rsi5 <= 68.0)
-        trend_mode_s = (adx15 > 17.5) and htf_s and (brk_s or ret_s or pb_s or vwap_s) and (rvol >= 1.02) and (oi_delta >= -0.05) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 60.0)
+        trend_mode_l = (adx15 > 18.0) and htf_l and (brk_l or ret_l or pb_l or vwap_l) and (rvol >= 1.05) and (oi_delta > 0.02) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
+        trend_mode_s = (adx15 > 18.0) and htf_s and (brk_s or ret_s or pb_s or vwap_s) and (rvol >= 1.05) and (oi_delta > 0.02) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
 
         # REGIME B: Low-ADX Mean Reversion
-        mr_l = (adx15 < 19.5) and allow_l and room_ok_l and (live_px > e50_1h) and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.5) and (rvol >= 1.05) and (taker_delta > 0) and fund_ok_l
-        mr_s = (adx15 < 19.5) and allow_s and room_ok_s and (live_px < e50_1h) and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 60.5) and (rvol >= 1.05) and (taker_delta < 0) and fund_ok_s
+        mr_l = (adx15 < 19.5) and allow_l and room_ok_l and (live_px > e50_1h) and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.5) and (rvol >= 1.08) and (oi_delta > 0.0) and (taker_delta > 0) and fund_ok_l
+        mr_s = (adx15 < 19.5) and allow_s and room_ok_s and (live_px < e50_1h) and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 60.5) and (rvol >= 1.08) and (oi_delta > 0.0) and (taker_delta < 0) and fund_ok_s
         is_long = trend_mode_l or mr_l
         is_short = trend_mode_s or mr_s
         direction = "LONG" if is_long else ("SHORT" if is_short else ("LONG" if htf_l else "SHORT"))
@@ -241,7 +254,7 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         # 6-Gate Quantitative Scoring
         g1 = 100 if (htf_l or htf_s or mr_l or mr_s) else 45
         g2 = 100 if (trend_mode_l or trend_mode_s or mr_l or mr_s) else 50
-        g3 = 100 if (rvol >= 1.15 and oi_delta > 0) else (80 if rvol >= 1.02 else 45)
+        g3 = 100 if (rvol >= 1.15 and oi_delta > 0.02) else (80 if rvol >= 1.05 else 45)
         g4 = 100 if ((direction == "LONG" and taker_delta > 0 and obi >= 1.0) or (direction == "SHORT" and taker_delta < 0 and obi <= 1.0)) else 60
         g5 = 100 if slip_ok else 35
         g6 = 100 if ((direction == "LONG" and fund_ok_l) or (direction == "SHORT" and fund_ok_s)) else 40
@@ -256,6 +269,7 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
             "Spread%": round(spread_pct, 3), "OB Ratio": round(obi, 2),
             "5m RSI": round(rsi5, 1), "Regime": regime,
             "Direction": direction, "Total Score": score, "SAFE": safe,
+            "_htf_bull": htf_bull, "_htf_bear": htf_bear,
             "Astro Note": f"{regime} | ADX:{adx15:.1f} | RVOL:{rvol:.2f}x | OI:{oi_delta:+.2f}%"
         }
     except Exception:
@@ -290,11 +304,27 @@ def run_market_scan():
     if not rows:
         return pd.DataFrame(), None, len(cands), "SCANNING..."
 
+    # Guard 7: Market-Wide Breadth Filter (Blocks counter-trend signals when >= 65% of market trends opposite)
+    total_live = max(len(rows), 1)
+    bull_pct = sum(1 for r in rows if r.get("_htf_bull")) / total_live
+    bear_pct = sum(1 for r in rows if r.get("_htf_bear")) / total_live
+
+    for r in rows:
+        if r["SAFE"]:
+            if r["Direction"] == "LONG" and bear_pct >= 0.65:
+                r["SAFE"] = False
+                r["Regime"] = f"BLOCKED(MKT {int(bear_pct*100)}% BEAR)"
+            elif r["Direction"] == "SHORT" and bull_pct >= 0.65:
+                r["SAFE"] = False
+                r["Regime"] = f"BLOCKED(MKT {int(bull_pct*100)}% BULL)"
+        r.pop("_htf_bull", None)
+        r.pop("_htf_bear", None)
+
     df = pd.DataFrame(rows).sort_values(by=["SAFE", "Total Score", "5m RVOL"], ascending=[False, False, False]).reset_index(drop=True)
     safe_df = df[df["SAFE"] == True]
     sig = None
     if not safe_df.empty:
-        b = safe_df.iloc[0]
+        b = safe_df.iloc
         ent, atr_p = float(b["Price"]), float(b["ATR %"])
         sl_p = round(max(0.0055, min(0.0090, (atr_p * 1.65) / 100.0)), 4)
         tp1_p = round(max(0.0085, min(0.0145, (atr_p * 2.45) / 100.0)), 4)
@@ -312,4 +342,5 @@ def run_market_scan():
             close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"),
             astro_note=f"{btc_note} | {b['Astro Note']}"
         )
-    return df, sig, len(cands), f"OK ({btc_note} | {len(rows)}/{len(cands)} Live)"
+    mkt_tag = f"MKT:{int(bull_pct*100)}%B/{int(bear_pct*100)}%S"
+    return df, sig, len(cands), f"OK ({btc_note} | {mkt_tag} | {len(rows)}/{len(cands)} Live)"
