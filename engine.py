@@ -198,7 +198,7 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         rvol = closed_v / max(avg_v20, 1e-9)
 
         # Guard 2: Strict Spread & Price-Sync Guard
-        slip_ok = (spread_pct <= 0.06) and (abs(live_px - closed_c) / closed_c <= 0.0015)
+        slip_ok = (spread_pct <= 0.06) and (abs(live_px - closed_c) / closed_c <= 0.0018)
 
         atr5 = atr_val(h5, l5, c5, 14)
         atr5_pct = (atr5 / live_px) * 100.0
@@ -221,18 +221,20 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         fund_ok_l = fund <= 0.00035
         fund_ok_s = fund >= -0.00035
 
-        # REGIME A: Trending Breakout, EMA9 Retest, EMA21 Pullback, OR 5m VWAP Bounce
+        # REGIME A: Trending Breakout, EMA9 Retest, EMA21 Pullback, 5m VWAP Bounce, OR 5m Momentum Continuation
         brk_l = not_chasing and (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o)
         brk_s = not_chasing and (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o)
-        ret_l = (closed_l <= e9_5 * 1.0012) and (closed_c > e9_5) and (closed_c > closed_o) and (closed_l > prev_l)
-        ret_s = (closed_h >= e9_5 * 0.9988) and (closed_c < e9_5) and (closed_c < closed_o) and (closed_h < prev_h)
-        pb_l = (adx15 > 21.0) and (e9_5 > e21_5) and (closed_l <= e21_5 * 1.0012) and (closed_c > e21_5) and (closed_c > closed_o) and (closed_l > prev_l)
-        pb_s = (adx15 > 21.0) and (e9_5 < e21_5) and (closed_h >= e21_5 * 0.9988) and (closed_c < e21_5) and (closed_c < closed_o) and (closed_h < prev_h)
-        vwap_l = (closed_l <= vwap5 * 1.0010) and (closed_c > vwap5) and (closed_c > closed_o) and (closed_l > prev_l)
-        vwap_s = (closed_h >= vwap5 * 0.9990) and (closed_c < vwap5) and (closed_c < closed_o) and (closed_h < prev_h)
+        ret_l = (closed_l <= e9_5 * 1.0028) and (closed_c > e9_5) and (closed_c > closed_o) and (closed_l > prev_l)
+        ret_s = (closed_h >= e9_5 * 0.9972) and (closed_c < e9_5) and (closed_c < closed_o) and (closed_h < prev_h)
+        pb_l = (adx15 > 21.0) and (e9_5 > e21_5) and (closed_l <= e21_5 * 1.0028) and (closed_c > e21_5) and (closed_c > closed_o) and (closed_l > prev_l)
+        pb_s = (adx15 > 21.0) and (e9_5 < e21_5) and (closed_h >= e21_5 * 0.9972) and (closed_c < e21_5) and (closed_c < closed_o) and (closed_h < prev_h)
+        vwap_l = (closed_l <= vwap5 * 1.0025) and (closed_c > vwap5) and (closed_c > closed_o) and (closed_l > prev_l)
+        vwap_s = (closed_h >= vwap5 * 0.9975) and (closed_c < vwap5) and (closed_c < closed_o) and (closed_h < prev_h)
+        mom_l = not_chasing and (adx15 >= 24.0) and (e9_5 > e21_5) and (closed_c > e9_5) and (closed_c > vwap5) and (closed_c > closed_o) and (rvol >= 1.25) and (oi_delta >= 0.03)
+        mom_s = not_chasing and (adx15 >= 24.0) and (e9_5 < e21_5) and (closed_c < e9_5) and (closed_c < vwap5) and (closed_c < closed_o) and (rvol >= 1.25) and (oi_delta >= 0.03)
 
-        trend_mode_l = (adx15 > 18.0) and htf_l and (brk_l or ret_l or pb_l or vwap_l) and (rvol >= 1.05) and (oi_delta > 0.02) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
-        trend_mode_s = (adx15 > 18.0) and htf_s and (brk_s or ret_s or pb_s or vwap_s) and (rvol >= 1.05) and (oi_delta > 0.02) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
+        trend_mode_l = (adx15 > 18.0) and htf_l and (brk_l or ret_l or pb_l or vwap_l or mom_l) and (rvol >= 1.05) and (oi_delta > 0.01) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
+        trend_mode_s = (adx15 > 18.0) and htf_s and (brk_s or ret_s or pb_s or vwap_s or mom_s) and (rvol >= 1.05) and (oi_delta > 0.01) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
 
         # REGIME B: Low-ADX Mean Reversion
         mr_l = (adx15 < 19.5) and allow_l and room_ok_l and (live_px > e50_1h) and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.5) and (rvol >= 1.08) and (oi_delta > 0.0) and (taker_delta > 0) and fund_ok_l
@@ -242,7 +244,7 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         direction = "LONG" if is_long else ("SHORT" if is_short else ("LONG" if htf_l else "SHORT"))
 
         if trend_mode_l or trend_mode_s:
-            regime = "5M-BREAKOUT" if (brk_l or brk_s) else ("5M-RETEST" if (ret_l or ret_s) else ("5M-PULLBACK" if (pb_l or pb_s) else "5M-VWAP"))
+            regime = "5M-BREAKOUT" if (brk_l or brk_s) else ("5M-RETEST" if (ret_l or ret_s) else ("5M-PULLBACK" if (pb_l or pb_s) else ("5M-VWAP" if (vwap_l or vwap_s) else "5M-MOMENTUM")))
         elif mr_l or mr_s:
             regime = "BB-REVERT"
         else:
@@ -321,7 +323,7 @@ def run_market_scan():
     safe_df = df[df["SAFE"] == True]
     sig = None
     if not safe_df.empty:
-        b = safe_df.iloc
+        b = safe_df.iloc[0]
         ent, atr_p = float(b["Price"]), float(b["ATR %"])
         sl_p = round(max(0.0055, min(0.0090, (atr_p * 1.65) / 100.0)), 4)
         tp1_p = round(max(0.0085, min(0.0145, (atr_p * 2.45) / 100.0)), 4)
