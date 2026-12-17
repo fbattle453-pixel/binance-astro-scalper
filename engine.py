@@ -111,18 +111,15 @@ def get_btc_15m_guard():
         btc1h = fetch_candles("BTC", "1H", 35)
         if len(btc5) >= 25 and len(btc15) >= 25 and len(btc1h) >= 25:
             c5, o5 = btc5["close"], btc5["open"]
-            c15, h15, l15, v15 = btc15["close"], btc15["high"], btc15["low"], btc15["volume"]
+            c15 = btc15["close"]
             c1h = btc1h["close"]
             bp = last_val(c5)
             e21_15 = last_val(ema_s(c15, 21))
             e21_1h = last_val(ema_s(c1h, 21))
-            tp15 = (h15 + l15 + c15) / 3.0
-            vwap15 = float((tp15 * v15).tail(24).sum() / max(v15.tail(24).sum(), 1e-9))
             chg_15m = ((bp - float(c15.iloc[-2])) / float(c15.iloc[-2])) * 100.0
-            btc_5m_green = float(c5.iloc[-2]) >= float(o5.iloc[-2])
-            btc_5m_red = float(c5.iloc[-2]) <= float(o5.iloc[-2])
-            allow_l = (bp > e21_1h) and (bp >= vwap15) and (bp >= e21_15) and (chg_15m >= -0.04) and btc_5m_green
-            allow_s = (bp < e21_1h) and (bp <= vwap15) and (bp <= e21_15) and (chg_15m <= 0.04) and btc_5m_red
+            chg_5m = ((float(c5.iloc[-2]) - float(o5.iloc[-2])) / float(o5.iloc[-2])) * 100.0
+            allow_l = (bp > e21_1h) and (bp >= e21_15 * 0.996) and (chg_15m >= -0.35) and (chg_5m >= -0.25)
+            allow_s = (bp < e21_1h) and (bp <= e21_15 * 1.004) and (chg_15m <= 0.35) and (chg_5m <= 0.25)
             bias = "BULL" if allow_l else ("BEAR" if allow_s else "MIXED")
             return allow_l, allow_s, f"BTC:{bias}({chg_15m:+.2f}%)"
     except Exception:
