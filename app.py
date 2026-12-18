@@ -1,215 +1,187 @@
-import streamlit as st, streamlit.components.v1 as components, requests, time, pytz
-from datetime import datetime, timedelta
-from engine import run_market_scan
+import streamlit as st
+import pandas as pd
+import requests, time, pytz
+from datetime import datetime
+from engine import run_market_scan, get_session_astro_timing
 
-st.set_page_config(page_title="Binance Futures Quant Scalp", page_icon="⚡", layout="wide")
+st.set_page_config(page_title="0.30%-0.60% Scalp Terminal", layout="wide")
 
-TG_BASE = "https" + chr(58) + chr(47) + chr(47) + chr(46).join(["api", "telegram", "org"]) + "/bot"
+st.markdown("""
+<style>
+.stApp { background-color: #0b0e14; color: #e2e8f0; }
+.metric-box { background: #141923; border: 1px solid #263042; border-radius: 8px; padding: 12px; text-align: center; }
+.banner-ok { background: #064e3b; border: 1px solid #10b981; padding: 10px 14px; border-radius: 8px; color: #ecfdf5; font-weight: 600; }
+.banner-wait { background: #451a03; border: 1px solid #f59e0b; padding: 10px 14px; border-radius: 8px; color: #fef3c7; font-weight: 600; }
+.banner-stop { background: #3f151b; border: 1px solid #ef4444; padding: 10px 14px; border-radius: 8px; color: #fee2e2; font-weight: 600; }
+</style>
+""", unsafe_allow_html=True)
 
-@st.cache_resource
-def get_token_lock():
-    return {"last_symbol": None, "cooldowns": {}}
+def get_tg_creds():
+    token = st.secrets.get("TELEGRAM_BOT_TOKEN", "") or st.secrets.get("TELEGRAM_TOKEN", "")
+    chat_id = st.secrets.get("TELEGRAM_CHAT_ID", "")
+    return str(token).strip(), str(chat_id).strip()
 
-TOKEN_LOCK = get_token_lock()
-
-for k, v in {
-    "scanner_running": False,
-    "saved_df": None,
-    "saved_signal": None,
-    "saved_matched": 0,
-    "saved_status": "Stopped",
-    "saved_time": "Not scanned yet",
-    "sim_bal": 100.0,
-    "sim_trades": 0
-}.items():
-    if k not in st.session_state:
-        st.session_state[k] = v
-
-def fmt_price(p):
-    if p is None or p == 0: return "$0.00"
-    if p >= 1000: return f"${p:,.2f}"
-    if p >= 1: return f"${p:,.4f}"
-    return f"${p:,.6f}".rstrip("0").rstrip(".")
-
-def play_chime():
-    components.html("""<script>try{const c=new(window.AudioContext||window.webkitAudioContext)();const o=c.createOscillator(),g=c.createGain();o.type='triangle';o.frequency.setValueAtTime(880,c.currentTime);o.frequency.setValueAtTime(1174.66,c.currentTime+0.12);g.gain.setValueAtTime(0.25,c.currentTime);g.gain.exponentialRampToValueAtTime(0.001,c.currentTime+0.4);o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+0.4);}catch(e){}</script>""", height=0)
-
-def send_telegram(msg, show_feedback=False):
-    tk = str(st.secrets.get("TELEGRAM_BOT_TOKEN", "") or st.secrets.get("TELEGRAM_TOKEN", "")).strip()
-    cid = str(st.secrets.get("TELEGRAM_CHAT_ID", "")).strip()
-    if not tk or not cid:
-        if show_feedback:
-            st.sidebar.error("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Secrets.")
-        return False
+def send_telegram_alert(msg):
+    token, chat_id = get_tg_creds()
+    if not token or not chat_id:
+        return False, "Missing Telegram secrets"
+    url = f"https://telegram.org{token}/sendMessage"
     try:
-        r = requests.post(
-            f"{TG_BASE}{tk}/sendMessage",
-            json={"chat_id": cid, "text": msg, "parse_mode": "Markdown"},
-            timeout=6
-        )
+        r = requests.post(url, json={"chat_id": chat_id, "text": msg, "parse_mode": "HTML"}, timeout=5)
         if r.status_code == 200:
-            if show_feedback:
-                st.sidebar.success("✅ Test alert sent to Telegram!")
-            return True
-        elif show_feedback:
-            st.sidebar.error(f"Telegram Error ({r.status_code}): {r.text}")
-    except Exception:
-        if show_feedback:
-            st.sidebar.error("Connection Error: Could not reach Telegram API.")
-    return False
+            return True, "Sent"
+        return False, f"HTTP {r.status_code}"
+    except Exception as e:
+        return False, str(e)
+
+def format_price(p):
+    if p >= 100: return f"{p:,.2f}"
+    if p >= 1: return f"{p:,.4f}"
+    if p >= 0.01: return f"{p:,.5f}"
+    return f"{p:,.6f}"
+
+if "saved_df" not in st.session_state:
+    st.session_state.saved_df = pd.DataFrame()
+if "alerted_keys" not in st.session_state:
+    st.session_state.alerted_keys = set()
+if "last_scan_time" not in st.session_state:
+    st.session_state.last_scan_time = "Never"
+if "last_btc_status" not in st.session_state:
+    st.session_state.last_btc_status = "BTC:OK"
+if "scanned_count" not in st.session_state:
+    st.session_state.scanned_count = 0
 
 with st.sidebar:
-    st.header("🛡️ Risk & Sizing Guard")
-    wallet_usdt = st.number_input("Futures Wallet (USDT)", min_value=10.0, value=float(st.session_state.sim_bal), step=10.0)
-    st.session_state.sim_bal = wallet_usdt
-    risk_pct = st.slider("Max Risk Per Trade (%)", 0.5, 5.0, 2.0, 0.5)
-    margin_mode = st.selectbox("Margin Mode", ["Auto-Risk (Recommended)", "Fixed $20 USDT", "Fixed $50 USDT"])
-    lev_choice = st.selectbox("Isolated Leverage", [20, 30], index=0)
+    st.header("Scalp Controls")
+    margin_usd = st.selectbox("Margin per Trade ($)", [20, 50, 100], index=0)
+    leverage = st.selectbox("Isolated Leverage", [20, 30], index=0)
+    min_score = st.slider("Min Signal Score", 74, 95, 78)
+    safe_only = st.checkbox("Show SAFE Signals Only (Score >= 82)", value=False)
+    override_window = st.checkbox("Override PKT Window (Manual Test)", value=False)
+    auto_scan = st.checkbox("Auto-Refresh Every 25s", value=False)
+    tg_enabled = st.checkbox("Send Telegram Alerts", value=True)
 
-    st.divider()
-    st.subheader("📲 Telegram Alerts")
-    if st.button("🔔 Send Test Telegram Alert", use_container_width=True):
-        play_chime()
-        send_telegram("✅ *Binance Futures Quant Scalp Terminal*\nTelegram alerts & audio chime are active!", show_feedback=True)
-
-    st.divider()
-    st.subheader("🧪 Live Trade Tracker")
-    st.metric("Tracked Balance", f"${st.session_state.sim_bal:.2f} USDT", f"{st.session_state.sim_trades} Trades")
-    c_win, c_loss = st.columns(2)
-    if c_win.button("✅ Log Win", use_container_width=True):
-        st.session_state.sim_bal = round(st.session_state.sim_bal * 1.0095, 2)
-        st.session_state.sim_trades += 1
-        st.rerun()
-    if c_loss.button("❌ Log Loss", use_container_width=True):
-        st.session_state.sim_bal = round(st.session_state.sim_bal * 0.9925, 2)
-        st.session_state.sim_trades += 1
-        st.rerun()
-
-    st.divider()
-    st.caption("🕒 **PKT Scanner Schedule**")
-    st.caption("• **Active:** 01:00 PM – 07:10 PM & 07:50 PM – 01:00 AM PKT\n• **Auto-Paused:** 07:15 PM – 07:45 PM PKT (US Open) & `:58–:02` hourly rollover")
-
-st.title("⚡ Binance Futures Quant Scalp Terminal")
-st.caption("Real-Time Multi-Exchange Perp Sync • Adaptive ATR Stop-Loss (0.55%–0.90%) • Single 100% Take-Profit")
-
-b1, b2, _ = st.columns([1.2, 1.2, 4])
-if b1.button("▶️ Start Scanner", type="primary", use_container_width=True, disabled=st.session_state.scanner_running):
-    st.session_state.scanner_running = True
-    st.rerun()
-if b2.button("⏹️ Stop Scanner", use_container_width=True, disabled=not st.session_state.scanner_running):
-    st.session_state.scanner_running = False
-    st.session_state.saved_status = "Stopped by user"
-    st.rerun()
-@st.fragment(run_every=8)
-def live_scanner_panel():
-    if st.session_state.scanner_running:
-        now_pkt_dt = datetime.now(pytz.timezone("Asia/Karachi"))
-        cur_hm = now_pkt_dt.hour * 60 + now_pkt_dt.minute
-
-        # Guard A: Automatic 07:15 PM - 07:45 PM PKT US-Open Whipsaw Pause
-        if (19 * 60 + 15) <= cur_hm <= (19 * 60 + 45):
-            st.warning(f"🇺🇸 **US-Open Whipsaw Pause ({now_pkt_dt.strftime('%I:%M:%S %p PKT')}):** Entries automatically paused from `07:15 PM` to `07:45 PM PKT` to dodge NY open liquidity sweeps.")
-            return
-
-        # Guard B: Top-of-Hour Rollover Wick Guard (:58 to :02)
-        if now_pkt_dt.minute >= 58 or now_pkt_dt.minute <= 2:
-            st.warning(f"⏳ **Hourly Rollover Wick Guard ({now_pkt_dt.strftime('%I:%M:%S %p PKT')}):** Pausing entries from `:58` to `:02` to avoid hourly stop-hunts. Resuming automatically at `:03`.")
-            return
-
-        df_results, _, matched, debug_msg = run_market_scan()
-        if not df_results.empty:
-            now_ts = time.time()
-            valid_safe = []
-            for row in df_results[df_results["SAFE"] == True].to_dict("records"):
-                s_name = row["Symbol"]
-                if s_name == TOKEN_LOCK["last_symbol"]:
-                    continue
-                if now_ts < TOKEN_LOCK["cooldowns"].get(s_name, 0):
-                    continue
-                valid_safe.append(row)
-
-            picked_sig = None
-            if valid_safe:
-                b = valid_safe[0]
-                ent, atr_p = float(b["Price"]), float(b["ATR %"])
-                # Adaptive Volatility SL (0.55% - 0.90%) & Single 100% Full-Exit Target (0.85% - 1.45%)
-                sl_p = round(max(0.0055, min(0.0090, (atr_p * 1.65) / 100.0)), 4)
-                tp_p = round(max(0.0085, min(0.0145, (atr_p * 2.45) / 100.0)), 4)
-                is_l = b["Direction"] == "LONG"
-                hold_m = 20 if atr_p < 0.45 else 15
-                c_utc = datetime.now(pytz.UTC) + timedelta(minutes=hold_m)
-                c_pkt = c_utc.astimezone(pytz.timezone("Asia/Karachi"))
-                picked_sig = dict(
-                    symbol=b["Symbol"], direction=b["Direction"], score=float(b["Total Score"]),
-                    leverage=lev_choice, entry=ent,
-                    tp1=(ent * (1 + tp_p) if is_l else ent * (1 - tp_p)),
-                    tp_pct=round(tp_p * 100, 2),
-                    sl=(ent * (1 - sl_p) if is_l else ent * (1 + sl_p)),
-                    sl_pct=round(sl_p * 100, 2), ob_ratio=b["OB Ratio"], atr_pct=b["ATR %"],
-                    close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"),
-                    hold_mins=hold_m, astro_note=f"{debug_msg.replace('OK (', '').rstrip(')')} | {b['Astro Note']}"
-                )
-
-            st.session_state.saved_df = df_results
-            st.session_state.saved_signal = picked_sig
-            st.session_state.saved_matched = matched
-            st.session_state.saved_status = debug_msg
-            st.session_state.saved_time = now_pkt_dt.strftime("%I:%M:%S %p PKT")
+    if st.button("Test Telegram Alert"):
+        ok, info = send_telegram_alert("<b>Scalp Terminal Connected</b>\n0.30% Imminent / 0.60% Target Engine Ready.")
+        if ok:
+            st.success("Telegram test sent!")
         else:
-            st.session_state.saved_df = None
-            st.session_state.saved_signal = None
-            st.session_state.saved_status = debug_msg
-            st.session_state.saved_time = now_pkt_dt.strftime("%I:%M:%S %p PKT")
-    elif st.session_state.saved_df is None:
-        st.info("👋 **Ready to Scan:** Click **▶️ Start Scanner** to monitor all 180 liquid Binance Futures pairs.")
+            st.error(f"Telegram failed: {info}")
 
-    df_display = st.session_state.saved_df
-    signal = st.session_state.saved_signal
-    st.caption(f"Last Scan: {st.session_state.saved_time} | {st.session_state.saved_matched} Binance Futures analyzed | Status: {st.session_state.saved_status}")
+    st.divider()
+    st.caption("Narrow PKT Windows:")
+    st.caption("1. 02:05 PM – 03:15 PM PKT")
+    st.caption("2. 08:05 PM – 09:30 PM PKT")
+    st.caption("Pause: :58 – :04 every hour")
 
-    if signal:
-        if margin_mode == "Fixed $20 USDT":
-            rec_margin = 20.0
-        elif margin_mode == "Fixed $50 USDT":
-            rec_margin = 50.0
-        else:
-            risk_usdt = wallet_usdt * (risk_pct / 100.0)
-            rec_margin = round((risk_usdt / (signal["sl_pct"] / 100.0)) / lev_choice, 2)
+timing = get_session_astro_timing()
+st.title("0.30% – 0.60% Imminent Scalp Terminal")
 
-        dir_icon = "🟢 LONG" if signal["direction"] == "LONG" else "🔴 SHORT"
-        st.success(f"### 🎯 SAFE MOMENTUM SCALP QUALIFIED: **{signal['symbol']}** — {dir_icon} ({signal['score']}%)")
+if "WAIT" in timing["status"]:
+    st.markdown(f'<div class="banner-wait">{timing["pkt_time"]} | {timing["status"]}</div>', unsafe_allow_html=True)
+elif timing["can_trade"]:
+    st.markdown(f'<div class="banner-ok">{timing["pkt_time"]} | {timing["status"]}</div>', unsafe_allow_html=True)
+else:
+    st.markdown(f'<div class="banner-stop">{timing["pkt_time"]} | {timing["status"]}</div>', unsafe_allow_html=True)
 
-        r1_c1, r1_c2, r1_c3 = st.columns(3)
-        r1_c1.metric("Entry Price", fmt_price(signal["entry"]))
-        r1_c2.metric("Leverage (Isolated)", f"{lev_choice}x")
-        r1_c3.metric("Suggested Margin", f"${rec_margin:.2f} USDT")
+st.write("")
+col_btn1, col_btn2, col_info = st.columns([1.2, 1.2, 3.6])
+run_now = col_btn1.button("Scan Live Market", type="primary", use_container_width=True)
+clear_tbl = col_btn2.button("Clear Table", use_container_width=True)
 
-        r2_c1, r2_c2 = st.columns(2)
-        r2_c1.metric("🎯 Take-Profit (100% Full Exit)", fmt_price(signal["tp1"]), f"+{signal['tp_pct']}% (~{signal['hold_mins']}m)")
-        r2_c2.metric("🛑 Stop-Loss (ATR-Scaled)", fmt_price(signal["sl"]), f"-{signal['sl_pct']}%")
+if clear_tbl:
+    st.session_state.saved_df = pd.DataFrame()
+    st.session_state.alerted_keys = set()
 
-        st.info(f"⏳ **Close By: {signal['close_pkt']}** ({signal['close_utc']} — ~{signal['hold_mins']}m) | {signal['astro_note']} | OBI: {signal['ob_ratio']}x | ATR: {signal['atr_pct']}%")
+should_scan = run_now or auto_scan
+if should_scan:
+    if not timing["can_trade"] and not override_window:
+        st.warning("Scanner paused outside active PKT window or during :58–:04 candle rollover. Enable 'Override PKT Window' in sidebar to test manually.")
+    else:
+        with st.spinner("Scanning top liquid Binance Futures pairs (1m impulse + L2 order book + 1H/15m/5m structure)..."):
+            signals, scanned_n, btc_stat = run_market_scan(max_workers=12)
+            st.session_state.last_scan_time = timing["pkt_time"]
+            st.session_state.last_btc_status = btc_stat
+            st.session_state.scanned_count = scanned_n
 
-        if st.session_state.scanner_running:
-            sym_key = signal["symbol"]
-            now_t = time.time()
-            if sym_key != TOKEN_LOCK["last_symbol"] and (now_t >= TOKEN_LOCK["cooldowns"].get(sym_key, 0)):
-                TOKEN_LOCK["last_symbol"] = sym_key
-                TOKEN_LOCK["cooldowns"][sym_key] = now_t + 1800
-                play_chime()
-                msg = (
-                    f"\u26a1 *QUANT SCALP SIGNAL (PERP-SYNC)*\n"
-                    f"Pair: `{signal['symbol']}` | {signal['direction']} ({signal['score']}%)\n"
-                    f"Leverage: *{lev_choice}x Isolated* | Margin: `${rec_margin:.2f}`\n"
-                    f"Entry: `{fmt_price(signal['entry'])}`\n"
-                    f"Take-Profit (100% Exit): `{fmt_price(signal['tp1'])}` (+{signal['tp_pct']}%)\n"
-                    f"Stop-Loss: `{fmt_price(signal['sl'])}` (-{signal['sl_pct']}%)\n"
-                    f"Expected Hold: `~{signal['hold_mins']}m` | Close By: `{signal['close_pkt']}`"
-                )
-                send_telegram(msg)
+            if signals:
+                df_new = pd.DataFrame(signals)
+                st.session_state.saved_df = df_new
+                if tg_enabled:
+                    for row in signals:
+                        if row["Score"] < min_score:
+                            continue
+                        if safe_only and row["Tier"] != "SAFE":
+                            continue
+                        alert_key = f"{row['Symbol']}_{row['Side']}_{datetime.now().strftime('%Y%m%d_%H')}"
+                        if alert_key not in st.session_state.alerted_keys:
+                            st.session_state.alerted_keys.add(alert_key)
+                            msg = (
+                                f"<b>{row['Tier']} {row['Side']} — {row['Symbol']}</b>\n"
+                                f"Score: <b>{row['Score']}</b> | {btc_stat}\n"
+                                f"Entry: <code>{format_price(row['Entry'])}</code>\n"
+                                f"Quick +0.30%: <code>{format_price(row['Entry'] * (1.003 if row['Side']=='LONG' else 0.997))}</code>\n"
+                                f"Full TP (+{row['TP_Pct']}%): <code>{format_price(row['TP'])}</code>\n"
+                                f"Stop Loss (-{row['SL_Pct']}%): <code>{format_price(row['SL'])}</code>\n"
+                                f"Hold: 8–12 min | RVOL: {row['RVOL']}x | OBI: {row['OBI']}"
+                            )
+                            send_telegram_alert(msg)
+            else:
+                st.session_state.saved_df = pd.DataFrame()
+m1, m2, m3, m4 = st.columns(4)
+m1.markdown(f'<div class="metric-box"><small>Last Scan</small><br><b>{st.session_state.last_scan_time}</b></div>', unsafe_allow_html=True)
+m2.markdown(f'<div class="metric-box"><small>Pairs Checked</small><br><b>{st.session_state.scanned_count}</b></div>', unsafe_allow_html=True)
+m3.markdown(f'<div class="metric-box"><small>BTC Macro Guard</small><br><b>{st.session_state.last_btc_status}</b></div>', unsafe_allow_html=True)
+active_cnt = 0 if st.session_state.saved_df.empty else len(st.session_state.saved_df)
+m4.markdown(f'<div class="metric-box"><small>Active Setups</small><br><b>{active_cnt}</b></div>', unsafe_allow_html=True)
 
-    if df_display is not None and not df_display.empty:
-        st.subheader("📊 Active Binance Futures Pairs — 6-Gate Momentum Matrix")
-        st.dataframe(df_display, use_container_width=True, hide_index=True)
+st.write("")
+df_show = st.session_state.saved_df.copy()
 
-live_scanner_panel()
+if not df_show.empty:
+    df_show = df_show[df_show["Score"] >= min_score]
+    if safe_only:
+        df_show = df_show[df_show["Tier"] == "SAFE"]
+
+if not df_show.empty:
+    st.subheader("Top Imminent 0.30% – 0.60% Scalp Setups")
+    top_rows = df_show.head(3).to_dict("records")
+    cols = st.columns(len(top_rows))
+    pos_size = margin_usd * leverage
+
+    for idx, r in enumerate(top_rows):
+        quick_tp = r["Entry"] * (1.003 if r["Side"] == "LONG" else 0.997)
+        est_quick_usd = round(pos_size * 0.003, 2)
+        est_full_usd = round(pos_size * (r["TP_Pct"] / 100.0), 2)
+        est_risk_usd = round(pos_size * (r["SL_Pct"] / 100.0), 2)
+        side_color = "#10b981" if r["Side"] == "LONG" else "#ef4444"
+
+        with cols[idx]:
+            st.markdown(f"""
+            <div style="background:#141923; border:1px solid {side_color}; border-radius:10px; padding:14px;">
+                <h4 style="margin:0; color:{side_color};">{r['Symbol']} — {r['Side']} ({r['Tier']})</h4>
+                <p style="margin:4px 0 8px 0; font-size:13px; color:#94a3b8;">Score: <b>{r['Score']}</b> | Est. Hold: <b>8–12 min</b></p>
+                <p style="margin:3px 0;"><b>Entry:</b> <code>{format_price(r['Entry'])}</code></p>
+                <p style="margin:3px 0; color:#34d399;"><b>Quick +0.30%:</b> <code>{format_price(quick_tp)}</code> (+${est_quick_usd})</p>
+                <p style="margin:3px 0; color:#10b981;"><b>Full TP (+{r['TP_Pct']}%):</b> <code>{format_price(r['TP'])}</code> (+${est_full_usd})</p>
+                <p style="margin:3px 0; color:#f87171;"><b>Stop Loss (-{r['SL_Pct']}%):</b> <code>{format_price(r['SL'])}</code> (-${est_risk_usd})</p>
+                <hr style="border-color:#263042; margin:8px 0;">
+                <small style="color:#cbd5e1;">RVOL: {r['RVOL']}x | ADX: {r['ADX']} | OBI: {r['OBI']} | OI Δ: {r['OI_Delta']:+.2f}%</small>
+            </div>
+            """, unsafe_allow_html=True)
+
+    st.write("")
+    st.subheader("All Qualified Signals")
+    disp = df_show.copy()
+    disp["Quick_0.30%"] = disp.apply(lambda x: format_price(x["Entry"] * (1.003 if x["Side"] == "LONG" else 0.997)), axis=1)
+    disp["Entry"] = disp["Entry"].apply(format_price)
+    disp["TP"] = disp["TP"].apply(format_price)
+    disp["SL"] = disp["SL"].apply(format_price)
+    ordered_cols = ["Symbol", "Side", "Tier", "Score", "Entry", "Quick_0.30%", "TP", "TP_Pct", "SL", "SL_Pct", "RR", "RVOL", "ADX", "OBI", "OI_Delta", "Vol24h_M"]
+    st.dataframe(disp[ordered_cols], use_container_width=True, hide_index=True)
+else:
+    st.info("No active signals meeting all 1m impulse, L2 order-flow, and 1H/15m/5m structure gates right now.")
+
+if auto_scan and (timing["can_trade"] or override_window):
+    time.sleep(25)
+    st.rerun()
