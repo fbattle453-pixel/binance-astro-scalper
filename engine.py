@@ -197,7 +197,7 @@ def fetch_5m_oi_delta(base):
 def evaluate_coin(item, allow_l, allow_s):
     base, m, o, bn_px = item["base"], item["m"], item["o"], item["bn_px"]
     vol = max(m.get("vol", 0), o.get("vol", 0))
-    if vol < 35_000_000: return None
+    if vol < 15_000_000: return None
 
     px = bn_px if bn_px > 0 else (o.get("price") or m.get("price") or 0)
     if px <= 0: return None
@@ -212,10 +212,8 @@ def evaluate_coin(item, allow_l, allow_s):
     df1h = fetch_candles(base, "1H", 105)
     if len(df1) < 15 or len(df5) < 55 or len(df15) < 40 or len(df1h) < 35: return None
 
-    # Veto reversals, floor/ceiling traps, and confirm live 1m impulse velocity
     veto_l, veto_s, imp_1m_l, imp_1m_s, live_5m_bull, live_5m_bear = analyze_all_market_data(df1, df5, df15, df1h, px)
 
-    # Fetch live L2 order-book depth + 40-trade tape pressure
     depth_obi, tape_ratio = fetch_live_orderflow(base)
     obi = (o.get("obi", 1.0) * 0.4) + (depth_obi * 0.6)
 
@@ -233,6 +231,7 @@ def evaluate_coin(item, allow_l, allow_s):
     adx_15, _, _ = adx_di(h15, l15, c15, 14)
     atr_pct = (atr_val(h5, l5, c5, 14) / px) * 100.0
     if atr_pct < 0.14 or atr_pct > 1.35: return None
+
     tp_v = (h5 + l5 + c5) / 3.0
     vwap = float((tp_v * v5).tail(28).sum() / max(float(v5.tail(28).sum()), 1e-9))
 
@@ -247,7 +246,6 @@ def evaluate_coin(item, allow_l, allow_s):
     fund = m.get("fund", 0.0)
     oi_delta = fetch_5m_oi_delta(base)
 
-    # Multi-Timeframe Alignment + Scenario Veto + Imminent 0.30%-0.60% Impulse Check
     long_trend = (
         allow_l and (not veto_l) and (imp_1m_l or live_5m_bull) and
         (px > e21_1h) and (px > e21_15 > e50_15) and (px > e9_5 > e21_5 > e50_5) and (px > vwap) and
@@ -285,7 +283,6 @@ def evaluate_coin(item, allow_l, allow_s):
     if score < 74:
         return None
 
-    # Precision 0.30% Imminent / 0.60% Extension Scalp Levels
     sl_pct = round(min(max(atr_pct * 1.15, 0.42), 0.58), 2)
     tp_pct = round(min(max(atr_pct * 1.35, 0.48), 0.65), 2)
     if direction == "LONG":
@@ -320,7 +317,7 @@ def run_market_scan(max_workers=12):
         m = mexc.get(base, {})
         o = okx.get(base, {})
         vol = max(m.get("vol", 0), o.get("vol", 0))
-        if vol >= 35_000_000:
+        if vol >= 15_000_000:
             candidates.append({"base": base, "m": m, "o": o, "vol": vol, "bn_px": bn_fapi_px.get(sym, 0.0)})
 
     candidates.sort(key=lambda x: x["vol"], reverse=True)
