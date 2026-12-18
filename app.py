@@ -25,7 +25,8 @@ def send_telegram_alert(msg):
     token, chat_id = get_tg_creds()
     if not token or not chat_id:
         return False, "Missing Telegram secrets"
-    url = f"https://telegram.org{token}/sendMessage"
+    tg_base = "https" + chr(58) + chr(47) + chr(47) + chr(46).join(["api", "telegram", "org"])
+    url = f"{tg_base}/bot{token}/sendMessage"
     try:
         r = requests.post(url, json={"chat_id": chat_id, "text": msg, "parse_mode": "HTML"}, timeout=5)
         if r.status_code == 200:
@@ -40,6 +41,8 @@ def format_price(p):
     if p >= 0.01: return f"{p:,.5f}"
     return f"{p:,.6f}"
 
+if "auto_running" not in st.session_state:
+    st.session_state.auto_running = True
 if "saved_df" not in st.session_state:
     st.session_state.saved_df = pd.DataFrame()
 if "alerted_keys" not in st.session_state:
@@ -50,15 +53,14 @@ if "last_btc_status" not in st.session_state:
     st.session_state.last_btc_status = "BTC:OK"
 if "scanned_count" not in st.session_state:
     st.session_state.scanned_count = 0
-
 with st.sidebar:
     st.header("Scalp Controls")
     margin_usd = st.selectbox("Margin per Trade ($)", [20, 50, 100], index=0)
     leverage = st.selectbox("Isolated Leverage", [20, 30], index=0)
-    min_score = st.slider("Min Signal Score", 74, 95, 78)
+    min_score = st.slider("Min Signal Score", 74, 95, 76)
     safe_only = st.checkbox("Show SAFE Signals Only (Score >= 82)", value=False)
     override_window = st.checkbox("Override PKT Window (Manual Test)", value=False)
-    auto_scan = st.checkbox("Auto-Refresh Every 25s", value=False)
+    scan_interval = st.slider("Auto-Scan Interval (sec)", 10, 45, 20)
     tg_enabled = st.checkbox("Send Telegram Alerts", value=True)
 
     if st.button("Test Telegram Alert"):
@@ -85,20 +87,23 @@ else:
     st.markdown(f'<div class="banner-stop">{timing["pkt_time"]} | {timing["status"]}</div>', unsafe_allow_html=True)
 
 st.write("")
-col_btn1, col_btn2, col_info = st.columns([1.2, 1.2, 3.6])
-run_now = col_btn1.button("Scan Live Market", type="primary", use_container_width=True)
-clear_tbl = col_btn2.button("Clear Table", use_container_width=True)
-
-if clear_tbl:
+col_btn1, col_btn2, col_btn3, col_info = st.columns([1.3, 1.3, 1.1, 2.3])
+if col_btn1.button("Start Auto-Scan", type="primary", use_container_width=True):
+    st.session_state.auto_running = True
+if col_btn2.button("Stop Auto-Scan", use_container_width=True):
+    st.session_state.auto_running = False
+if col_btn3.button("Clear Table", use_container_width=True):
     st.session_state.saved_df = pd.DataFrame()
     st.session_state.alerted_keys = set()
 
-should_scan = run_now or auto_scan
-if should_scan:
+mode_txt = f"RUNNING (every {scan_interval}s)" if st.session_state.auto_running else "PAUSED (Click Start Auto-Scan)"
+col_info.markdown(f"**Scanner Status:** `{mode_txt}`")
+
+if st.session_state.auto_running:
     if not timing["can_trade"] and not override_window:
-        st.warning("Scanner paused outside active PKT window or during :58–:04 candle rollover. Enable 'Override PKT Window' in sidebar to test manually.")
+        st.warning("Auto-scan standby: waiting for active PKT window or :58–:04 rollover to finish (checking every 10s).")
     else:
-        with st.spinner("Scanning top liquid Binance Futures pairs (1m impulse + L2 order book + 1H/15m/5m structure)..."):
+        with st.spinner("Auto-scanning liquid Binance Futures pairs (1m impulse + L2 order book + 1H/15m/5m structure)..."):
             signals, scanned_n, btc_stat = run_market_scan(max_workers=12)
             st.session_state.last_scan_time = timing["pkt_time"]
             st.session_state.last_btc_status = btc_stat
@@ -182,6 +187,6 @@ if not df_show.empty:
 else:
     st.info("No active signals meeting all 1m impulse, L2 order-flow, and 1H/15m/5m structure gates right now.")
 
-if auto_scan and (timing["can_trade"] or override_window):
-    time.sleep(25)
+if st.session_state.auto_running:
+    time.sleep(scan_interval if (timing["can_trade"] or override_window) else 10)
     st.rerun()
