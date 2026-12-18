@@ -39,6 +39,77 @@ def adx_di(high, low, close, period=14):
     adx_s = dx.ewm(alpha=1/period, adjust=False).mean()
     return float(adx_s.iloc[-1]), float(pdi.iloc[-1]), float(ndi.iloc[-1])
 
+def fetch_live_orderflow(base):
+    depth_obi, tape_ratio = 1.0, 1.0
+    try:
+        r = requests.get(f"{OKX_API}/market/books", params={"instId": f"{base}-USDT-SWAP", "sz": "5"}, headers=HEADERS, timeout=2.0).json()
+        data = r.get("data", [])
+        if data:
+            d0 = next(iter(data))
+            bids = sum(float(x[1]) for x in d0.get("bids", []))
+            asks = sum(float(x[1]) for x in d0.get("asks", []))
+            depth_obi = bids / max(asks, 1e-9)
+    except Exception: pass
+    try:
+        r = requests.get(f"{OKX_API}/market/trades", params={"instId": f"{base}-USDT-SWAP", "limit": "40"}, headers=HEADERS, timeout=2.0).json()
+        buy_v, sell_v = 0.0, 0.0
+        for t in r.get("data", []):
+            sz = float(t.get("sz") or 0)
+            if t.get("side") == "buy": buy_v += sz
+            else: sell_v += sz
+        tape_ratio = buy_v / max(sell_v, 1e-9)
+    except Exception: pass
+    return depth_obi, tape_ratio
+def analyze_all_market_data(df1, df5, df15, df1h, live_px):
+    c1, o1, v1 = df1["close"], df1["open"], df1["volume"]
+    c5, o5, h5, l5 = df5["close"], df5["open"], df5["high"], df5["low"]
+    c15, o15, h15, l15 = df15["close"], df15["open"], df15["high"], df15["low"]
+    c1h, o1h, h1h, l1h = df1h["close"], df1h["open"], df1h["high"], df1h["low"]
+
+    # 1. Real-Time 1m Impulse Velocity (Detects imminent 0.30%-0.60% burst)
+    c1_last, o1_last = float(c1.iloc[-2]), float(o1.iloc[-2])
+    rvol_1m = float(v1.iloc[-2]) / max(float(v1.iloc[-12:-2].mean()), 1e-9)
+    live_1m_pct = ((live_px - float(o1.iloc[-1])) / max(float(o1.iloc[-1]), 1e-9)) * 100.0
+    imp_1m_l = (live_px > c1_last) and (c1_last > o1_last) and (live_1m_pct >= 0.04) and (rvol_1m >= 1.15)
+    imp_1m_s = (live_px < c1_last) and (c1_last < o1_last) and (live_1m_pct <= -0.04) and (rvol_1m >= 1.15)
+
+    # 2. Live Forming 5m & 15m Candle Direction
+    live_5m_bull = live_px > float(o5.iloc[-1]) * 1.0004
+    live_5m_bear = live_px < float(o5.iloc[-1]) * 0.9996
+    live_15m_bull = live_px > float(o15.iloc[-1]) * 1.0006
+    live_15m_bear = live_px < float(o15.iloc[-1]) * 0.9994
+
+    # 3. Closed 5m & 15m Reversal Patterns (Hammer, Star, Engulfing)
+    c5_1, o5_1, h5_1, l5_1 = float(c5.iloc[-2]), float(o5.iloc[-2]), float(h5.iloc[-2]), float(l5.iloc[-2])
+    c5_2, o5_2 = float(c5.iloc[-3]), float(o5.iloc[-3])
+    body5 = max(abs(c5_1 - o5_1), 1e-9)
+    lwick5, uwick5 = min(c5_1, o5_1) - l5_1, h5_1 - max(c5_1, o5_1)
+    hammer_5m = (lwick5 >= 1.5 * body5) and (c5_1 >= o5_1)
+    star_5m = (uwick5 >= 1.5 * body5) and (c5_1 <= o5_1)
+    bull_eng_5m = (c5_2 < o5_2) and (c5_1 > o5_1) and (c5_1 >= o5_2)
+    bear_eng_5m = (c5_2 > o5_2) and (c5_1 < o5_1) and (c5_1 <= o5_2)
+
+    c15_1, o15_1, h15_1, l15_1 = float(c15.iloc[-2]), float(o15.iloc[-2]), float(h15.iloc[-2]), float(l15.iloc[-2])
+    c15_2, o15_2 = float(c15.iloc[-3]), float(o15.iloc[-3])
+    body15 = max(abs(c15_1 - o15_1), 1e-9)
+    lwick15, uwick15 = min(c15_1, o15_1) - l15_1, h15_1 - max(c15_1, o15_1)
+    bull_rev_15m = ((lwick15 >= 1.4 * body15) and (c15_1 >= o15_1)) or ((c15_2 < o15_2) and (c15_1 > o15_1) and (c15_1 >= o15_2))
+    bear_rev_15m = ((uwick15 >= 1.4 * body15) and (c15_1 <= o15_1)) or ((c15_2 > o15_2) and (c15_1 < o15_1) and (c15_1 <= o15_2))
+
+    # 4. 1H MA99 & 4h Swing Floor/Ceiling Clearance (>= 0.75% unobstructed room)
+    e99_1h = last_val(ema_s(c1h, 99)) if len(c1h) >= 50 else last_val(ema_s(c1h, 50))
+    swing_low_4h, swing_high_4h = float(l15.tail(16).min()), float(h15.tail(16).max())
+    near_floor = ((live_px - swing_low_4h) / live_px * 100.0 < 0.75) or (abs(live_px - e99_1h) / live_px * 100.0 <= 0.30 and live_px >= e99_1h)
+    near_ceiling = ((swing_high_4h - live_px) / live_px * 100.0 < 0.75) or (abs(live_px - e99_1h) / live_px * 100.0 <= 0.30 and live_px <= e99_1h)
+
+    # 5. 1H Structure Rollover / Bounce Check
+    rolling_over_1h = (live_px < float(h1h.iloc[-4:-1].max()) * 0.990) and (float(c1h.iloc[-2]) < float(o1h.iloc[-2]))
+    bouncing_up_1h = (live_px > float(l1h.iloc[-4:-1].min()) * 1.010) and (float(c1h.iloc[-2]) > float(o1h.iloc[-2]))
+
+    bull_rev = hammer_5m or bull_eng_5m or bull_rev_15m or (live_5m_bull and live_15m_bull) or bouncing_up_1h
+    bear_rev = star_5m or bear_eng_5m or bear_rev_15m or (live_5m_bear and live_15m_bear) or rolling_over_1h
+    return (bear_rev or near_ceiling), (bull_rev or near_floor), imp_1m_l, imp_1m_s, live_5m_bull, live_5m_bear
+
 def fetch_binance_futures_universe():
     bn_fapi_px, bn_list, mexc, okx = {}, set(), {}, {}
     try:
@@ -59,13 +130,7 @@ def fetch_binance_futures_universe():
                 base = sym.replace("_USDT", "")
                 if base not in EXCLUDE and not base.startswith("1000"):
                     p = float(t.get("lastPrice") or 0)
-                    mexc[base] = {
-                        "price": p,
-                        "vol": float(t.get("amount24") or 0),
-                        "fund": float(t.get("fundingRate") or 0),
-                        "h24": float(t.get("high24Price") or p),
-                        "l24": float(t.get("lower24Price") or p)
-                    }
+                    mexc[base] = {"price": p, "vol": float(t.get("amount24") or 0), "fund": float(t.get("fundingRate") or 0), "h24": float(t.get("high24Price") or p), "l24": float(t.get("lower24Price") or p)}
     except Exception: pass
     try:
         r = requests.get(f"{OKX_API}/market/tickers", params={"instType": "SWAP"}, headers=HEADERS, timeout=4).json()
@@ -77,14 +142,7 @@ def fetch_binance_futures_universe():
                     p = float(t.get("last") or 0)
                     bb, ba = float(t.get("bidPx") or p), float(t.get("askPx") or p)
                     bsz, asz = float(t.get("bidSz") or 1), float(t.get("askSz") or 1)
-                    okx[base] = {
-                        "price": p,
-                        "vol": float(t.get("volCcy24h") or 0) * p,
-                        "bb": bb, "ba": ba,
-                        "obi": bsz / max(asz, 1e-9),
-                        "h24": float(t.get("high24h") or p),
-                        "l24": float(t.get("low24h") or p)
-                    }
+                    okx[base] = {"price": p, "vol": float(t.get("volCcy24h") or 0) * p, "bb": bb, "ba": ba, "obi": bsz / max(asz, 1e-9), "h24": float(t.get("high24h") or p), "l24": float(t.get("low24h") or p)}
     except Exception: pass
     return bn_fapi_px, bn_list, mexc, okx
 
@@ -95,15 +153,14 @@ def fetch_candles(base, bar="5m", limit=80):
         for x in reversed(r.get("data", [])):
             it = iter(x); next(it)
             rows.append({"open": float(next(it)), "high": float(next(it)), "low": float(next(it)), "close": float(next(it)), "volume": float(next(it))})
-        if len(rows) >= 25: return pd.DataFrame(rows)
+        if len(rows) >= 15: return pd.DataFrame(rows)
     except Exception: pass
     try:
-        mbar = {"5m": "Min5", "15m": "Min15", "1H": "Min60"}.get(bar, "Min5")
+        mbar = {"1m": "Min1", "5m": "Min5", "15m": "Min15", "1H": "Min60"}.get(bar, "Min5")
         r = requests.get(f"{MEXC_API}/kline/{base}_USDT", params={"interval": mbar}, headers=HEADERS, timeout=3.5).json().get("data", {})
         return pd.DataFrame({"open": r.get("open", [])[-limit:], "high": r.get("high", [])[-limit:], "low": r.get("low", [])[-limit:], "close": r.get("close", [])[-limit:], "volume": r.get("vol", [])[-limit:]}, dtype=float)
     except Exception:
         return pd.DataFrame()
-
 def get_btc_15m_guard():
     try:
         btc5 = fetch_candles("BTC", "5m", 30)
@@ -111,11 +168,9 @@ def get_btc_15m_guard():
         btc1h = fetch_candles("BTC", "1H", 35)
         if len(btc5) >= 25 and len(btc15) >= 25 and len(btc1h) >= 25:
             c5, o5 = btc5["close"], btc5["open"]
-            c15 = btc15["close"]
-            c1h = btc1h["close"]
+            c15, c1h = btc15["close"], btc1h["close"]
             bp = last_val(c5)
-            e21_15 = last_val(ema_s(c15, 21))
-            e21_1h = last_val(ema_s(c1h, 21))
+            e21_15, e21_1h = last_val(ema_s(c15, 21)), last_val(ema_s(c1h, 21))
             chg_15m = ((bp - float(c15.iloc[-2])) / float(c15.iloc[-2])) * 100.0
             chg_5m = ((float(c5.iloc[-2]) - float(o5.iloc[-2])) / float(o5.iloc[-2])) * 100.0
             allow_l = (bp > e21_1h) and (bp >= e21_15 * 0.996) and (chg_15m >= -0.35) and (chg_5m >= -0.25)
@@ -125,229 +180,183 @@ def get_btc_15m_guard():
     except Exception:
         pass
     return True, True, "BTC:OK"
+
 def fetch_5m_oi_delta(base):
     try:
-        r = requests.get(f"{OKX_API}/rubik/stat/contracts/open-interest-history", params={"instId": f"{base}-USDT-SWAP", "period": "5m"}, headers=HEADERS, timeout=2.5).json().get("data", [])
-        if len(r) >= 4:
-            it = iter(r)
-            row0 = next(it); next(it); next(it); row3 = next(it)
-            it0, it3 = iter(row0), iter(row3)
-            next(it0); oi_now = float(next(it0))
-            next(it3); oi_15m = float(next(it3))
-            return ((oi_now - oi_15m) / max(oi_15m, 1e-9)) * 100.0
+        r = requests.get(f"{OKX_API}/rubik/stat/contracts/open-interest-volume", params={"ccy": base, "period": "5m"}, headers=HEADERS, timeout=2.5).json()
+        data = r.get("data", [])
+        if len(data) >= 2:
+            oi_now = float(data[0][1])
+            oi_prev = float(data[1][1])
+            if oi_prev > 0:
+                return ((oi_now - oi_prev) / oi_prev) * 100.0
     except Exception:
         pass
     return 0.0
 
-def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s, is_off_peak=False):
-    try:
-        time.sleep(0.01)
-        df5 = fetch_candles(c["base"], "5m", 70)
-        df15 = fetch_candles(c["base"], "15m", 70)
-        df1h = fetch_candles(c["base"], "1H", 60)
-        if len(df5) < 40 or len(df15) < 60 or len(df1h) < 52: return None
+def evaluate_coin(item, allow_l, allow_s):
+    base, m, o, bn_px = item["base"], item["m"], item["o"], item["bn_px"]
+    vol = max(m.get("vol", 0), o.get("vol", 0))
+    if vol < 35_000_000: return None
 
-        od = okx.get(c["base"], {})
-        mexc_d = mexc.get(c["base"], {})
-        fund = mexc_d.get("fund", 0.0)
+    px = bn_px if bn_px > 0 else (o.get("price") or m.get("price") or 0)
+    if px <= 0: return None
 
-        okx_perp = last_val(df5["close"])
-        mexc_perp = mexc_d.get("price", 0.0) or okx_perp
-        live_px = bn_fapi_px.get(c["sym"]) or okx_perp
-        if live_px <= 0: return None
+    bb, ba = o.get("bb", px), o.get("ba", px)
+    spread_pct = ((ba - bb) / px * 100.0) if (bb > 0 and ba >= bb) else 0.02
+    if spread_pct > 0.06: return None
 
-        bb = od.get("bb", 0.0)
-        ba = od.get("ba", 0.0)
-        obi = od.get("obi", 1.0)
-        if bb > 0 and ba >= bb:
-            spread_pct = ((ba - bb) / bb) * 100.0
-        else:
-            bb, ba = min(live_px, mexc_perp), max(live_px, mexc_perp)
-            spread_pct = ((ba - bb) / max(bb, 1e-9)) * 100.0
+    df1 = fetch_candles(base, "1m", 25)
+    df5 = fetch_candles(base, "5m", 65)
+    df15 = fetch_candles(base, "15m", 55)
+    df1h = fetch_candles(base, "1H", 105)
+    if len(df1) < 15 or len(df5) < 55 or len(df15) < 40 or len(df1h) < 35: return None
 
-        # Guard 1: 24h Room-to-Target Check (Requires >= 1.20% clearance to 24h High/Low)
-        h24_candidates = [x for x in (od.get("h24", 0.0), mexc_d.get("h24", 0.0), float(df1h["high"].tail(24).max())) if x > 0]
-        l24_candidates = [x for x in (od.get("l24", 0.0), mexc_d.get("l24", 0.0), float(df1h["low"].tail(24).min())) if x > 0]
-        h24 = max(h24_candidates) if h24_candidates else live_px
-        l24 = min(l24_candidates) if l24_candidates else live_px
-        room_up_pct = ((h24 - live_px) / live_px) * 100.0
-        room_dn_pct = ((live_px - l24) / live_px) * 100.0
-        room_ok_l = room_up_pct >= 1.20
-        room_ok_s = room_dn_pct >= 1.20
+    # Veto reversals, floor/ceiling traps, and confirm live 1m impulse velocity
+    veto_l, veto_s, imp_1m_l, imp_1m_s, live_5m_bull, live_5m_bear = analyze_all_market_data(df1, df5, df15, df1h, px)
 
-        # 1H & 15m Multi-Timeframe Trend Alignment + Anti-Rollover Check (Price above/below 1H EMA21 & 15m EMA21)
-        e21_1h = last_val(ema_s(df1h["close"], 21))
-        e50_1h = last_val(ema_s(df1h["close"], 50))
-        c15, h15, l15, v15 = df15["close"], df15["high"], df15["low"], df15["volume"]
-        e21_15, e55_15 = last_val(ema_s(c15, 21)), last_val(ema_s(c15, 55))
-        tp15 = (h15 + l15 + c15) / 3.0
-        vwap15 = float((tp15 * v15).tail(24).sum() / max(v15.tail(24).sum(), 1e-9))
-        adx15, pdi15, mdi15 = adx_di(h15, l15, c15, 14)
+    # Fetch live L2 order-book depth + 40-trade tape pressure
+    depth_obi, tape_ratio = fetch_live_orderflow(base)
+    obi = (o.get("obi", 1.0) * 0.4) + (depth_obi * 0.6)
 
-        htf_bull = (live_px > e21_1h) and (live_px > e50_1h) and (live_px > e21_15) and (live_px >= vwap15)
-        htf_bear = (live_px < e21_1h) and (live_px < e50_1h) and (live_px < e21_15) and (live_px <= vwap15)
-        htf_l = allow_l and room_ok_l and htf_bull and (e21_15 > e55_15)
-        htf_s = allow_s and room_ok_s and htf_bear and (e21_15 < e55_15)
+    c5, h5, l5, o5, v5 = df5["close"], df5["high"], df5["low"], df5["open"], df5["volume"]
+    c15, h15, l15 = df15["close"], df15["high"], df15["low"]
+    c1h = df1h["close"]
 
-        # Closed 5m Candle Confirmation
-        c5, h5, l5, o5, v5 = df5["close"], df5["high"], df5["low"], df5["open"], df5["volume"]
-        closed_c, closed_o = float(c5.iloc[-2]), float(o5.iloc[-2])
-        closed_h, closed_l = float(h5.iloc[-2]), float(l5.iloc[-2])
-        prev_h, prev_l = float(h5.iloc[-3]), float(l5.iloc[-3])
-        closed_v = float(v5.iloc[-2])
-        avg_v20 = float(v5.iloc[-22:-2].mean())
-        rvol = closed_v / max(avg_v20, 1e-9)
+    e9_5, e21_5, e50_5 = last_val(ema_s(c5, 9)), last_val(ema_s(c5, 21)), last_val(ema_s(c5, 50))
+    e21_15, e50_15 = last_val(ema_s(c15, 21)), last_val(ema_s(c15, 50))
+    e21_1h = last_val(ema_s(c1h, 21))
 
-        # Guard 2: Strict Spread & Price-Sync Guard
-        slip_ok = (spread_pct <= 0.06) and (abs(live_px - closed_c) / closed_c <= 0.0018)
+    rsi_5 = rsi_val(c5, 14)
+    rsi_15 = rsi_val(c15, 14)
+    adx_5, pdi_5, ndi_5 = adx_di(h5, l5, c5, 14)
+    adx_15, _, _ = adx_di(h15, l15, c15, 14)
+    atr_pct = (atr_val(h5, l5, c5, 14) / px) * 100.0
+    if atr_pct < 0.14 or atr_pct > 1.35: return None
+    tp_v = (h5 + l5 + c5) / 3.0
+    vwap = float((tp_v * v5).tail(28).sum() / max(float(v5.tail(28).sum()), 1e-9))
 
-        atr5 = atr_val(h5, l5, c5, 14)
-        atr5_pct = (atr5 / live_px) * 100.0
-        if not (0.14 <= atr5_pct <= 1.45): return None
+    v_closed = float(v5.iloc[-2])
+    v_avg = float(v5.iloc[-22:-2].mean())
+    rvol = v_closed / max(v_avg, 1e-9)
 
-        rsi5 = rsi_val(c5, 14)
-        e9_5 = float(ema_s(c5, 9).iloc[-2])
-        e21_5 = float(ema_s(c5, 21).iloc[-2])
-        tp5 = (h5 + l5 + c5) / 3.0
-        vwap5 = float((tp5 * v5).iloc[-25:-1].sum() / max(v5.iloc[-25:-1].sum(), 1e-9))
-        mid_bb5 = c5.rolling(20).mean()
-        std_bb5 = c5.rolling(20).std()
-        bb_up5, bb_dn5 = float((mid_bb5 + 2.0 * std_bb5).iloc[-2]), float((mid_bb5 - 2.0 * std_bb5).iloc[-2])
+    c_prev, o_prev = float(c5.iloc[-2]), float(o5.iloc[-2])
+    bar_body_pct = ((c_prev - o_prev) / max(o_prev, 1e-9)) * 100.0
+    taker_delta = (c_prev - float(l5.iloc[-2])) / max(float(h5.iloc[-2]) - float(l5.iloc[-2]), 1e-9)
 
-        # Guard 3: Anti-Chase Extension Cap
-        not_chasing = abs(closed_c - e9_5) <= (1.80 * atr5)
+    fund = m.get("fund", 0.0)
+    oi_delta = fetch_5m_oi_delta(base)
 
-        oi_delta = fetch_5m_oi_delta(c["base"])
-        taker_delta = float(((c5 - o5).apply(np.sign) * v5).iloc[-4:-1].sum())
-        fund_ok_l = fund <= 0.00035
-        fund_ok_s = fund >= -0.00035
+    # Multi-Timeframe Alignment + Scenario Veto + Imminent 0.30%-0.60% Impulse Check
+    long_trend = (
+        allow_l and (not veto_l) and (imp_1m_l or live_5m_bull) and
+        (px > e21_1h) and (px > e21_15 > e50_15) and (px > e9_5 > e21_5 > e50_5) and (px > vwap) and
+        (adx_15 >= 18.0) and (adx_5 >= 18.0) and (pdi_5 > ndi_5) and
+        (52.0 <= rsi_5 <= 70.0) and (50.0 <= rsi_15 <= 68.0) and
+        (rvol >= 1.10) and (bar_body_pct >= 0.05) and (taker_delta >= 0.56) and
+        (tape_ratio >= 1.05) and (obi >= 0.85) and (fund <= 0.0005)
+    )
+    short_trend = (
+        allow_s and (not veto_s) and (imp_1m_s or live_5m_bear) and
+        (px < e21_1h) and (px < e21_15 < e50_15) and (px < e9_5 < e21_5 < e50_5) and (px < vwap) and
+        (adx_15 >= 18.0) and (adx_5 >= 18.0) and (ndi_5 > pdi_5) and
+        (30.0 <= rsi_5 <= 48.0) and (32.0 <= rsi_15 <= 50.0) and
+        (rvol >= 1.10) and (bar_body_pct <= -0.05) and (taker_delta <= 0.44) and
+        (tape_ratio <= 0.95) and (obi <= 1.18) and (fund >= -0.0005)
+    )
 
-        # Session-Adaptive Thresholds (Strict during 01:00 AM - 01:00 PM PKT Off-Peak)
-        min_adx = 25.0 if is_off_peak else 18.0
-        min_rvol = 1.50 if is_off_peak else 1.05
-        min_oi = 0.05 if is_off_peak else 0.01
-
-        # REGIME A: Trending Breakout, EMA9 Retest, EMA21 Pullback, 5m VWAP Bounce, OR 5m Momentum Continuation
-        brk_l = not_chasing and (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o)
-        brk_s = not_chasing and (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o)
-        ret_l = (closed_l <= e9_5 * 1.0028) and (closed_c > e9_5) and (closed_c > closed_o) and (closed_l > prev_l)
-        ret_s = (closed_h >= e9_5 * 0.9972) and (closed_c < e9_5) and (closed_c < closed_o) and (closed_h < prev_h)
-        pb_l = (adx15 > 21.0) and (e9_5 > e21_5) and (closed_l <= e21_5 * 1.0028) and (closed_c > e21_5) and (closed_c > closed_o) and (closed_l > prev_l)
-        pb_s = (adx15 > 21.0) and (e9_5 < e21_5) and (closed_h >= e21_5 * 0.9972) and (closed_c < e21_5) and (closed_c < closed_o) and (closed_h < prev_h)
-        vwap_l = (closed_l <= vwap5 * 1.0025) and (closed_c > vwap5) and (closed_c > closed_o) and (closed_l > prev_l)
-        vwap_s = (closed_h >= vwap5 * 0.9975) and (closed_c < vwap5) and (closed_c < closed_o) and (closed_h < prev_h)
-        mom_l = not_chasing and (adx15 >= 24.0) and (e9_5 > e21_5) and (closed_c > e9_5) and (closed_c > vwap5) and (closed_c > closed_o) and (rvol >= 1.25) and (oi_delta >= 0.03)
-        mom_s = not_chasing and (adx15 >= 24.0) and (e9_5 < e21_5) and (closed_c < e9_5) and (closed_c < vwap5) and (closed_c < closed_o) and (rvol >= 1.25) and (oi_delta >= 0.03)
-
-        trend_mode_l = (adx15 > min_adx) and htf_l and (brk_l or ret_l or pb_l or vwap_l or mom_l) and (rvol >= min_rvol) and (oi_delta > min_oi) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
-        trend_mode_s = (adx15 > min_adx) and htf_s and (brk_s or ret_s or pb_s or vwap_s or mom_s) and (rvol >= min_rvol) and (oi_delta > min_oi) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
-
-        # REGIME B: Low-ADX Mean Reversion (Disabled during Off-Peak Asian Chop)
-        mr_l = (not is_off_peak) and (adx15 < 19.5) and allow_l and room_ok_l and (live_px > e21_1h) and (live_px > e50_1h) and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.5) and (rvol >= 1.08) and (oi_delta > 0.0) and (taker_delta > 0) and fund_ok_l
-        mr_s = (not is_off_peak) and (adx15 < 19.5) and allow_s and room_ok_s and (live_px < e21_1h) and (live_px < e50_1h) and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 60.5) and (rvol >= 1.08) and (oi_delta > 0.0) and (taker_delta < 0) and fund_ok_s
-        is_long = trend_mode_l or mr_l
-        is_short = trend_mode_s or mr_s
-        direction = "LONG" if is_long else ("SHORT" if is_short else ("LONG" if htf_l else "SHORT"))
-
-        if trend_mode_l or trend_mode_s:
-            regime = "5M-BREAKOUT" if (brk_l or brk_s) else ("5M-RETEST" if (ret_l or ret_s) else ("5M-PULLBACK" if (pb_l or pb_s) else ("5M-VWAP" if (vwap_l or vwap_s) else "5M-MOMENTUM")))
-        elif mr_l or mr_s:
-            regime = "BB-REVERT"
-        else:
-            regime = f"WAIT({c['btc_note']})"
-
-        # 6-Gate Quantitative Scoring
-        g1 = 100 if (htf_l or htf_s or mr_l or mr_s) else 45
-        g2 = 100 if (trend_mode_l or trend_mode_s or mr_l or mr_s) else 50
-        g3 = 100 if (rvol >= 1.15 and oi_delta > 0.02) else (80 if rvol >= 1.05 else 45)
-        g4 = 100 if ((direction == "LONG" and taker_delta > 0 and obi >= 1.0) or (direction == "SHORT" and taker_delta < 0 and obi <= 1.0)) else 60
-        g5 = 100 if slip_ok else 35
-        g6 = 100 if ((direction == "LONG" and fund_ok_l) or (direction == "SHORT" and fund_ok_s)) else 40
-
-        score = round(g1 * 0.22 + g2 * 0.25 + g3 * 0.18 + g4 * 0.15 + g5 * 0.12 + g6 * 0.08, 1)
-        safe = bool((is_long or is_short) and slip_ok and score >= 82.0)
-
-        return {
-            "Symbol": c["sym"], "Price": live_px, "Vol 24h ($M)": round(c["vol"] / 1e6, 1),
-            "15m ADX": round(adx15, 1), "ATR %": round(atr5_pct, 2),
-            "5m RVOL": round(rvol, 2), "OI 15m%": round(oi_delta, 2),
-            "Spread%": round(spread_pct, 3), "OB Ratio": round(obi, 2),
-            "5m RSI": round(rsi5, 1), "Regime": regime,
-            "Direction": direction, "Total Score": score, "SAFE": safe,
-            "_htf_bull": htf_bull, "_htf_bear": htf_bear,
-            "Astro Note": f"{regime} | ADX:{adx15:.1f} | RVOL:{rvol:.2f}x | OI:{oi_delta:+.2f}%"
-        }
-    except Exception:
+    if not long_trend and not short_trend:
         return None
 
-def run_market_scan():
-    now_utc = datetime.now(pytz.UTC)
-    now_pkt = now_utc.astimezone(pytz.timezone("Asia/Karachi"))
-    is_off_peak = 1 <= now_pkt.hour < 13
-    sess_tag = "OFF-PEAK" if is_off_peak else "PRIME"
-    allow_l, allow_s, btc_note = get_btc_15m_guard()
+    direction = "LONG" if long_trend else "SHORT"
+    dist_e9 = abs(px - e9_5) / px * 100.0
+    if dist_e9 > 0.65:
+        return None
 
+    score = 54
+    if (direction == "LONG" and imp_1m_l) or (direction == "SHORT" and imp_1m_s): score += 10
+    if (direction == "LONG" and tape_ratio >= 1.25) or (direction == "SHORT" and tape_ratio <= 0.80): score += 8
+    if adx_15 >= 24.0: score += 6
+    if adx_5 >= 24.0: score += 6
+    if rvol >= 1.45: score += 6
+    if oi_delta >= 0.15: score += 6
+    if (direction == "LONG" and obi >= 1.15) or (direction == "SHORT" and obi <= 0.85): score += 4
+
+    if score < 74:
+        return None
+
+    # Precision 0.30% Imminent / 0.60% Extension Scalp Levels
+    sl_pct = round(min(max(atr_pct * 1.15, 0.42), 0.58), 2)
+    tp_pct = round(min(max(atr_pct * 1.35, 0.48), 0.65), 2)
+    if direction == "LONG":
+        tp = px * (1.0 + tp_pct / 100.0)
+        sl = px * (1.0 - sl_pct / 100.0)
+    else:
+        tp = px * (1.0 - tp_pct / 100.0)
+        sl = px * (1.0 + sl_pct / 100.0)
+
+    rr = round(tp_pct / sl_pct, 2)
+    tier = "SAFE" if score >= 82 else "MODERATE"
+    return {
+        "Symbol": f"{base}USDT", "Side": direction, "Score": score, "Tier": tier,
+        "Entry": px, "TP": tp, "TP_Pct": tp_pct, "SL": sl, "SL_Pct": sl_pct, "RR": rr,
+        "ADX": round(adx_5, 1), "RVOL": round(rvol, 2), "OI_Delta": round(oi_delta, 2),
+        "Funding": round(fund * 100, 4), "OBI": round(obi, 2), "Spread": round(spread_pct, 3),
+        "Vol24h_M": round(vol / 1_000_000, 1)
+    }
+
+def run_market_scan(max_workers=12):
     bn_fapi_px, bn_list, mexc, okx = fetch_binance_futures_universe()
-    if not mexc and not okx:
-        return pd.DataFrame(), None, 0, f"OFFLINE ({now_pkt.strftime('%H:%M:%S')} PKT)"
+    allow_l, allow_s, btc_status = get_btc_15m_guard()
 
-    cands = []
-    for base in (set(mexc.keys()) | set(okx.keys())):
+    candidates = []
+    all_bases = set(mexc.keys()) | set(okx.keys())
+    for base in all_bases:
         sym = f"{base}USDT"
-        if (bn_fapi_px and sym not in bn_fapi_px) or (not bn_fapi_px and bn_list and sym not in bn_list):
+        if bn_fapi_px and sym not in bn_fapi_px:
             continue
-        vol = max(mexc.get(base, {}).get("vol", 0), okx.get(base, {}).get("vol", 0))
-        if vol >= 1_000_000:
-            cands.append({"base": base, "sym": sym, "vol": vol, "btc_note": btc_note})
+        if not bn_fapi_px and bn_list and sym not in bn_list:
+            continue
+        m = mexc.get(base, {})
+        o = okx.get(base, {})
+        vol = max(m.get("vol", 0), o.get("vol", 0))
+        if vol >= 35_000_000:
+            candidates.append({"base": base, "m": m, "o": o, "vol": vol, "bn_px": bn_fapi_px.get(sym, 0.0)})
 
-    cands.sort(key=lambda x: x["vol"], reverse=True)
-    cands = cands[:180]
-    if not cands:
-        return pd.DataFrame(), None, 0, "NO LIQUID FUTURES"
+    candidates.sort(key=lambda x: x["vol"], reverse=True)
+    candidates = candidates[:60]
 
-    with ThreadPoolExecutor(max_workers=16) as ex:
-        rows = [r for r in ex.map(lambda c: _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s, is_off_peak), cands) if r is not None]
+    signals = []
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        futures = [ex.submit(evaluate_coin, c, allow_l, allow_s) for c in candidates]
+        for f in futures:
+            res = f.result()
+            if res:
+                signals.append(res)
 
-    if not rows:
-        return pd.DataFrame(), None, len(cands), "SCANNING..."
+    signals.sort(key=lambda x: (x["Score"], x["Vol24h_M"]), reverse=True)
+    return signals, len(candidates), btc_status
 
-    # Guard 7: Market-Wide Breadth Filter (Blocks counter-trend signals when >= 65% of market trends opposite)
-    total_live = max(len(rows), 1)
-    bull_pct = sum(1 for r in rows if r.get("_htf_bull")) / total_live
-    bear_pct = sum(1 for r in rows if r.get("_htf_bear")) / total_live
+def get_session_astro_timing():
+    pkt = pytz.timezone("Asia/Karachi")
+    now = datetime.now(pkt)
+    hm = now.hour * 60 + now.minute
+    minute = now.minute
+    in_primary = (20 * 60 + 5) <= hm <= (21 * 60 + 30)
+    in_backup = (14 * 60 + 5) <= hm <= (15 * 60 + 15)
+    rollover_pause = (minute >= 58) or (minute <= 4)
 
-    for r in rows:
-        if r["SAFE"]:
-            if r["Direction"] == "LONG" and bear_pct >= 0.65:
-                r["SAFE"] = False
-                r["Regime"] = f"BLOCKED(MKT {int(bear_pct*100)}% BEAR)"
-            elif r["Direction"] == "SHORT" and bull_pct >= 0.65:
-                r["SAFE"] = False
-                r["Regime"] = f"BLOCKED(MKT {int(bull_pct*100)}% BULL)"
-        r.pop("_htf_bull", None)
-        r.pop("_htf_bear", None)
+    if rollover_pause:
+        status = "WAIT — 1H Candle Close Rollover (:58–:04)"
+    elif in_primary:
+        status = "OPTIMAL — Primary US Post-Open Window (08:05–09:30 PM PKT)"
+    elif in_backup:
+        status = "ACTIVE — London Afternoon Window (02:05–03:15 PM PKT)"
+    else:
+        status = "STANDBY — Outside Narrow PKT Windows"
 
-    df = pd.DataFrame(rows).sort_values(by=["SAFE", "Total Score", "5m RVOL"], ascending=[False, False, False]).reset_index(drop=True)
-    safe_df = df[df["SAFE"] == True]
-    sig = None
-    if not safe_df.empty:
-        b = safe_df.iloc[0]
-        ent, atr_p = float(b["Price"]), float(b["ATR %"])
-        sl_p = round(max(0.0055, min(0.0090, (atr_p * 1.65) / 100.0)), 4)
-        tp1_p = round(max(0.0085, min(0.0145, (atr_p * 2.45) / 100.0)), 4)
-        tp2_p = round(max(0.0120, min(0.0200, (atr_p * 3.30) / 100.0)), 4)
-        is_l = b["Direction"] == "LONG"
-        c_utc = now_utc + timedelta(minutes=15)
-        c_pkt = now_pkt + timedelta(minutes=15)
-        sig = dict(
-            symbol=b["Symbol"], direction=b["Direction"], score=float(b["Total Score"]),
-            leverage=20, entry=ent,
-            tp1=(ent * (1 + tp1_p) if is_l else ent * (1 - tp1_p)),
-            tp2=(ent * (1 + tp2_p) if is_l else ent * (1 - tp2_p)),
-            sl=(ent * (1 - sl_p) if is_l else ent * (1 + sl_p)),
-            sl_pct=round(sl_p * 100, 2), ob_ratio=b["OB Ratio"], rsi=b["5m RSI"],
-            close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"),
-            astro_note=f"{sess_tag} | {btc_note} | {b['Astro Note']}"
-        )
-    mkt_tag = f"MKT:{int(bull_pct*100)}%B/{int(bear_pct*100)}%S"
-    return df, sig, len(cands), f"OK ({sess_tag} | {btc_note} | {mkt_tag} | {len(rows)}/{len(cands)} Live)"
+    return {
+        "pkt_time": now.strftime("%I:%M:%S %p PKT"),
+        "status": status,
+        "can_trade": (in_primary or in_backup) and (not rollover_pause)
+    }
