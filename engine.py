@@ -231,7 +231,6 @@ def evaluate_coin(item, allow_l, allow_s):
     adx_15, _, _ = adx_di(h15, l15, c15, 14)
     atr_pct = (atr_val(h5, l5, c5, 14) / px) * 100.0
     if atr_pct < 0.14 or atr_pct > 1.35: return None
-
     tp_v = (h5 + l5 + c5) / 3.0
     vwap = float((tp_v * v5).tail(28).sum() / max(float(v5.tail(28).sum()), 1e-9))
 
@@ -339,21 +338,28 @@ def get_session_astro_timing():
     now = datetime.now(pkt)
     hm = now.hour * 60 + now.minute
     minute = now.minute
-    in_primary = (20 * 60 + 5) <= hm <= (21 * 60 + 30)
-    in_backup = (14 * 60 + 5) <= hm <= (15 * 60 + 15)
+
+    w_asia = (11 * 60 + 5) <= hm <= (12 * 60 + 30)
+    w_london = (14 * 60 + 5) <= hm <= (15 * 60 + 15)
+    w_eu_day = (16 * 60 + 5) <= hm <= (18 * 60 + 45)
+    w_us_peak = (20 * 60 + 5) <= hm <= (21 * 60 + 30)
     rollover_pause = (minute >= 58) or (minute <= 4)
 
     if rollover_pause:
         status = "WAIT — 1H Candle Close Rollover (:58–:04)"
-    elif in_primary:
-        status = "OPTIMAL — Primary US Post-Open Window (08:05–09:30 PM PKT)"
-    elif in_backup:
+    elif w_us_peak:
+        status = "OPTIMAL — US Post-Open Peak (08:05–09:30 PM PKT)"
+    elif w_london:
         status = "ACTIVE — London Afternoon Window (02:05–03:15 PM PKT)"
+    elif w_eu_day:
+        status = "ACTIVE — EU Daytime Window (04:05–06:45 PM PKT)"
+    elif w_asia:
+        status = "ACTIVE — Late Asia Window (11:05 AM–12:30 PM PKT)"
     else:
-        status = "STANDBY — Outside Narrow PKT Windows"
+        status = "STANDBY — Outside Safe PKT Windows (London/US Open Blocked)"
 
     return {
         "pkt_time": now.strftime("%I:%M:%S %p PKT"),
         "status": status,
-        "can_trade": (in_primary or in_backup) and (not rollover_pause)
+        "can_trade": (w_asia or w_london or w_eu_day or w_us_peak) and (not rollover_pause)
     }
