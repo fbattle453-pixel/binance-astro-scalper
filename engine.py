@@ -139,7 +139,7 @@ def fetch_5m_oi_delta(base):
         pass
     return 0.0
 
-def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
+def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s, is_off_peak=False):
     try:
         time.sleep(0.01)
         df5 = fetch_candles(c["base"], "5m", 70)
@@ -175,7 +175,8 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         room_ok_l = room_up_pct >= 1.20
         room_ok_s = room_dn_pct >= 1.20
 
-        # 1H & 15m Multi-Timeframe Trend Alignment
+        # 1H & 15m Multi-Timeframe Trend Alignment + Anti-Rollover Check (Price above/below 1H EMA21 & 15m EMA21)
+        e21_1h = last_val(ema_s(df1h["close"], 21))
         e50_1h = last_val(ema_s(df1h["close"], 50))
         c15, h15, l15, v15 = df15["close"], df15["high"], df15["low"], df15["volume"]
         e21_15, e55_15 = last_val(ema_s(c15, 21)), last_val(ema_s(c15, 55))
@@ -183,8 +184,8 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         vwap15 = float((tp15 * v15).tail(24).sum() / max(v15.tail(24).sum(), 1e-9))
         adx15, pdi15, mdi15 = adx_di(h15, l15, c15, 14)
 
-        htf_bull = (live_px > e50_1h) and (live_px >= vwap15)
-        htf_bear = (live_px < e50_1h) and (live_px <= vwap15)
+        htf_bull = (live_px > e21_1h) and (live_px > e50_1h) and (live_px > e21_15) and (live_px >= vwap15)
+        htf_bear = (live_px < e21_1h) and (live_px < e50_1h) and (live_px < e21_15) and (live_px <= vwap15)
         htf_l = allow_l and room_ok_l and htf_bull and (e21_15 > e55_15)
         htf_s = allow_s and room_ok_s and htf_bear and (e21_15 < e55_15)
 
@@ -221,6 +222,11 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         fund_ok_l = fund <= 0.00035
         fund_ok_s = fund >= -0.00035
 
+        # Session-Adaptive Thresholds (Strict during 01:00 AM - 01:00 PM PKT Off-Peak)
+        min_adx = 25.0 if is_off_peak else 18.0
+        min_rvol = 1.50 if is_off_peak else 1.05
+        min_oi = 0.05 if is_off_peak else 0.01
+
         # REGIME A: Trending Breakout, EMA9 Retest, EMA21 Pullback, 5m VWAP Bounce, OR 5m Momentum Continuation
         brk_l = not_chasing and (closed_c > float(h5.iloc[-8:-2].max())) and (closed_c > closed_o)
         brk_s = not_chasing and (closed_c < float(l5.iloc[-8:-2].min())) and (closed_c < closed_o)
@@ -233,12 +239,12 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
         mom_l = not_chasing and (adx15 >= 24.0) and (e9_5 > e21_5) and (closed_c > e9_5) and (closed_c > vwap5) and (closed_c > closed_o) and (rvol >= 1.25) and (oi_delta >= 0.03)
         mom_s = not_chasing and (adx15 >= 24.0) and (e9_5 < e21_5) and (closed_c < e9_5) and (closed_c < vwap5) and (closed_c < closed_o) and (rvol >= 1.25) and (oi_delta >= 0.03)
 
-        trend_mode_l = (adx15 > 18.0) and htf_l and (brk_l or ret_l or pb_l or vwap_l or mom_l) and (rvol >= 1.05) and (oi_delta > 0.01) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
-        trend_mode_s = (adx15 > 18.0) and htf_s and (brk_s or ret_s or pb_s or vwap_s or mom_s) and (rvol >= 1.05) and (oi_delta > 0.01) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
+        trend_mode_l = (adx15 > min_adx) and htf_l and (brk_l or ret_l or pb_l or vwap_l or mom_l) and (rvol >= min_rvol) and (oi_delta > min_oi) and (taker_delta > 0) and fund_ok_l and (42.0 <= rsi5 <= 68.0)
+        trend_mode_s = (adx15 > min_adx) and htf_s and (brk_s or ret_s or pb_s or vwap_s or mom_s) and (rvol >= min_rvol) and (oi_delta > min_oi) and (taker_delta < 0) and fund_ok_s and (32.0 <= rsi5 <= 58.0)
 
-        # REGIME B: Low-ADX Mean Reversion
-        mr_l = (adx15 < 19.5) and allow_l and room_ok_l and (live_px > e50_1h) and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.5) and (rvol >= 1.08) and (oi_delta > 0.0) and (taker_delta > 0) and fund_ok_l
-        mr_s = (adx15 < 19.5) and allow_s and room_ok_s and (live_px < e50_1h) and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 60.5) and (rvol >= 1.08) and (oi_delta > 0.0) and (taker_delta < 0) and fund_ok_s
+        # REGIME B: Low-ADX Mean Reversion (Disabled during Off-Peak Asian Chop)
+        mr_l = (not is_off_peak) and (adx15 < 19.5) and allow_l and room_ok_l and (live_px > e21_1h) and (live_px > e50_1h) and (closed_l <= bb_dn5) and (closed_c > closed_o) and (rsi5 <= 39.5) and (rvol >= 1.08) and (oi_delta > 0.0) and (taker_delta > 0) and fund_ok_l
+        mr_s = (not is_off_peak) and (adx15 < 19.5) and allow_s and room_ok_s and (live_px < e21_1h) and (live_px < e50_1h) and (closed_h >= bb_up5) and (closed_c < closed_o) and (rsi5 >= 60.5) and (rvol >= 1.08) and (oi_delta > 0.0) and (taker_delta < 0) and fund_ok_s
         is_long = trend_mode_l or mr_l
         is_short = trend_mode_s or mr_s
         direction = "LONG" if is_long else ("SHORT" if is_short else ("LONG" if htf_l else "SHORT"))
@@ -277,6 +283,8 @@ def _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s):
 def run_market_scan():
     now_utc = datetime.now(pytz.UTC)
     now_pkt = now_utc.astimezone(pytz.timezone("Asia/Karachi"))
+    is_off_peak = 1 <= now_pkt.hour < 13
+    sess_tag = "OFF-PEAK" if is_off_peak else "PRIME"
     allow_l, allow_s, btc_note = get_btc_15m_guard()
 
     bn_fapi_px, bn_list, mexc, okx = fetch_binance_futures_universe()
@@ -298,7 +306,7 @@ def run_market_scan():
         return pd.DataFrame(), None, 0, "NO LIQUID FUTURES"
 
     with ThreadPoolExecutor(max_workers=16) as ex:
-        rows = [r for r in ex.map(lambda c: _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s), cands) if r is not None]
+        rows = [r for r in ex.map(lambda c: _eval_quant_scalp(c, bn_fapi_px, mexc, okx, allow_l, allow_s, is_off_peak), cands) if r is not None]
 
     if not rows:
         return pd.DataFrame(), None, len(cands), "SCANNING..."
@@ -339,7 +347,7 @@ def run_market_scan():
             sl=(ent * (1 - sl_p) if is_l else ent * (1 + sl_p)),
             sl_pct=round(sl_p * 100, 2), ob_ratio=b["OB Ratio"], rsi=b["5m RSI"],
             close_utc=c_utc.strftime("%H:%M:%S UTC"), close_pkt=c_pkt.strftime("%I:%M:%S %p PKT"),
-            astro_note=f"{btc_note} | {b['Astro Note']}"
+            astro_note=f"{sess_tag} | {btc_note} | {b['Astro Note']}"
         )
     mkt_tag = f"MKT:{int(bull_pct*100)}%B/{int(bear_pct*100)}%S"
-    return df, sig, len(cands), f"OK ({btc_note} | {mkt_tag} | {len(rows)}/{len(cands)} Live)"
+    return df, sig, len(cands), f"OK ({sess_tag} | {btc_note} | {mkt_tag} | {len(rows)}/{len(cands)} Live)"
