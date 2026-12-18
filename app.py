@@ -71,9 +71,11 @@ with st.sidebar:
             st.error(f"Telegram failed: {info}")
 
     st.divider()
-    st.caption("Narrow PKT Windows:")
-    st.caption("1. 02:05 PM – 03:15 PM PKT")
-    st.caption("2. 08:05 PM – 09:30 PM PKT")
+    st.caption("Safe PKT Scalp Windows:")
+    st.caption("1. 11:05 AM – 12:30 PM PKT (Asia)")
+    st.caption("2. 02:05 PM – 03:15 PM PKT (London)")
+    st.caption("3. 04:05 PM – 06:45 PM PKT (EU Day)")
+    st.caption("4. 08:05 PM – 09:30 PM PKT (US Peak)")
     st.caption("Pause: :58 – :04 every hour")
 
 timing = get_session_astro_timing()
@@ -101,9 +103,9 @@ col_info.markdown(f"**Scanner Status:** `{mode_txt}`")
 
 if st.session_state.auto_running:
     if not timing["can_trade"] and not override_window:
-        st.warning("Auto-scan standby: waiting for active PKT window or :58–:04 rollover to finish (checking every 10s).")
+        st.warning("Auto-scan standby: waiting for next active PKT window or :58–:04 rollover to finish (checking every 10s).")
     else:
-        with st.spinner("Auto-scanning liquid Binance Futures pairs (1m impulse + L2 order book + 1H/15m/5m structure)..."):
+        with st.spinner("Auto-scanning top 60 liquid Binance Futures pairs (1m impulse + L2 order book + 1H/15m/5m structure)..."):
             signals, scanned_n, btc_stat = run_market_scan(max_workers=12)
             st.session_state.last_scan_time = timing["pkt_time"]
             st.session_state.last_btc_status = btc_stat
