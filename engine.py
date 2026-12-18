@@ -70,44 +70,43 @@ def analyze_all_market_data(df1, df5, df15, df1h, live_px):
     c1_last, o1_last = float(c1.iloc[-2]), float(o1.iloc[-2])
     rvol_1m = float(v1.iloc[-2]) / max(float(v1.iloc[-12:-2].mean()), 1e-9)
     live_1m_pct = ((live_px - float(o1.iloc[-1])) / max(float(o1.iloc[-1]), 1e-9)) * 100.0
-    imp_1m_l = (live_px > c1_last) and (c1_last > o1_last) and (live_1m_pct >= 0.04) and (rvol_1m >= 1.15)
-    imp_1m_s = (live_px < c1_last) and (c1_last < o1_last) and (live_1m_pct <= -0.04) and (rvol_1m >= 1.15)
+    imp_1m_l = (live_px > c1_last) and (c1_last >= o1_last) and (live_1m_pct >= 0.02) and (rvol_1m >= 1.0)
+    imp_1m_s = (live_px < c1_last) and (c1_last <= o1_last) and (live_1m_pct <= -0.02) and (rvol_1m >= 1.0)
 
     # 2. Live Forming 5m & 15m Candle Direction
-    live_5m_bull = live_px > float(o5.iloc[-1]) * 1.0004
-    live_5m_bear = live_px < float(o5.iloc[-1]) * 0.9996
-    live_15m_bull = live_px > float(o15.iloc[-1]) * 1.0006
-    live_15m_bear = live_px < float(o15.iloc[-1]) * 0.9994
+    live_5m_bull = live_px > float(o5.iloc[-1]) * 1.0002
+    live_5m_bear = live_px < float(o5.iloc[-1]) * 0.9998
+    live_15m_bull = live_px > float(o15.iloc[-1]) * 1.0004
+    live_15m_bear = live_px < float(o15.iloc[-1]) * 0.9996
 
     # 3. Closed 5m & 15m Reversal Patterns (Hammer, Star, Engulfing)
     c5_1, o5_1, h5_1, l5_1 = float(c5.iloc[-2]), float(o5.iloc[-2]), float(h5.iloc[-2]), float(l5.iloc[-2])
     c5_2, o5_2 = float(c5.iloc[-3]), float(o5.iloc[-3])
     body5 = max(abs(c5_1 - o5_1), 1e-9)
     lwick5, uwick5 = min(c5_1, o5_1) - l5_1, h5_1 - max(c5_1, o5_1)
-    hammer_5m = (lwick5 >= 1.5 * body5) and (c5_1 >= o5_1)
-    star_5m = (uwick5 >= 1.5 * body5) and (c5_1 <= o5_1)
-    bull_eng_5m = (c5_2 < o5_2) and (c5_1 > o5_1) and (c5_1 >= o5_2)
-    bear_eng_5m = (c5_2 > o5_2) and (c5_1 < o5_1) and (c5_1 <= o5_2)
+    hammer_5m = (lwick5 >= 1.6 * body5) and (c5_1 > o5_1)
+    star_5m = (uwick5 >= 1.6 * body5) and (c5_1 < o5_1)
+    bull_eng_5m = (c5_2 < o5_2) and (c5_1 > o5_1) and (c5_1 > o5_2)
+    bear_eng_5m = (c5_2 > o5_2) and (c5_1 < o5_1) and (c5_1 < o5_2)
 
     c15_1, o15_1, h15_1, l15_1 = float(c15.iloc[-2]), float(o15.iloc[-2]), float(h15.iloc[-2]), float(l15.iloc[-2])
     c15_2, o15_2 = float(c15.iloc[-3]), float(o15.iloc[-3])
     body15 = max(abs(c15_1 - o15_1), 1e-9)
     lwick15, uwick15 = min(c15_1, o15_1) - l15_1, h15_1 - max(c15_1, o15_1)
-    bull_rev_15m = ((lwick15 >= 1.4 * body15) and (c15_1 >= o15_1)) or ((c15_2 < o15_2) and (c15_1 > o15_1) and (c15_1 >= o15_2))
-    bear_rev_15m = ((uwick15 >= 1.4 * body15) and (c15_1 <= o15_1)) or ((c15_2 > o15_2) and (c15_1 < o15_1) and (c15_1 <= o15_2))
+    bull_rev_15m = ((lwick15 >= 1.6 * body15) and (c15_1 > o15_1)) or ((c15_2 < o15_2) and (c15_1 > o15_1) and (c15_1 > o15_2))
+    bear_rev_15m = ((uwick15 >= 1.6 * body15) and (c15_1 < o15_1)) or ((c15_2 > o15_2) and (c15_1 < o15_1) and (c15_1 < o15_2))
 
-    # 4. 1H MA99 & 4h Swing Floor/Ceiling Clearance (>= 0.75% unobstructed room)
-    e99_1h = last_val(ema_s(c1h, 99)) if len(c1h) >= 50 else last_val(ema_s(c1h, 50))
+    # 4. 4h Swing Floor/Ceiling Clearance (>= 0.55% unobstructed room for 0.30%-0.60% scalp)
     swing_low_4h, swing_high_4h = float(l15.tail(16).min()), float(h15.tail(16).max())
-    near_floor = ((live_px - swing_low_4h) / live_px * 100.0 < 0.75) or (abs(live_px - e99_1h) / live_px * 100.0 <= 0.30 and live_px >= e99_1h)
-    near_ceiling = ((swing_high_4h - live_px) / live_px * 100.0 < 0.75) or (abs(live_px - e99_1h) / live_px * 100.0 <= 0.30 and live_px <= e99_1h)
+    near_floor = ((live_px - swing_low_4h) / live_px * 100.0) < 0.55
+    near_ceiling = ((swing_high_4h - live_px) / live_px * 100.0) < 0.55
 
     # 5. 1H Structure Rollover / Bounce Check
-    rolling_over_1h = (live_px < float(h1h.iloc[-4:-1].max()) * 0.990) and (float(c1h.iloc[-2]) < float(o1h.iloc[-2]))
-    bouncing_up_1h = (live_px > float(l1h.iloc[-4:-1].min()) * 1.010) and (float(c1h.iloc[-2]) > float(o1h.iloc[-2]))
+    rolling_over_1h = (live_px < float(h1h.iloc[-4:-1].max()) * 0.985) and (float(c1h.iloc[-2]) < float(o1h.iloc[-2]))
+    bouncing_up_1h = (live_px > float(l1h.iloc[-4:-1].min()) * 1.015) and (float(c1h.iloc[-2]) > float(o1h.iloc[-2]))
 
-    bull_rev = hammer_5m or bull_eng_5m or bull_rev_15m or (live_5m_bull and live_15m_bull) or bouncing_up_1h
-    bear_rev = star_5m or bear_eng_5m or bear_rev_15m or (live_5m_bear and live_15m_bear) or rolling_over_1h
+    bull_rev = hammer_5m or bull_eng_5m or bull_rev_15m or bouncing_up_1h
+    bear_rev = star_5m or bear_eng_5m or bear_rev_15m or rolling_over_1h
     return (bear_rev or near_ceiling), (bull_rev or near_floor), imp_1m_l, imp_1m_s, live_5m_bull, live_5m_bear
 
 def fetch_binance_futures_universe():
@@ -173,9 +172,17 @@ def get_btc_15m_guard():
             e21_15, e21_1h = last_val(ema_s(c15, 21)), last_val(ema_s(c1h, 21))
             chg_15m = ((bp - float(c15.iloc[-2])) / float(c15.iloc[-2])) * 100.0
             chg_5m = ((float(c5.iloc[-2]) - float(o5.iloc[-2])) / float(o5.iloc[-2])) * 100.0
-            allow_l = (bp > e21_1h) and (bp >= e21_15 * 0.996) and (chg_15m >= -0.35) and (chg_5m >= -0.25)
-            allow_s = (bp < e21_1h) and (bp <= e21_15 * 1.004) and (chg_15m <= 0.35) and (chg_5m <= 0.25)
-            bias = "BULL" if allow_l else ("BEAR" if allow_s else "MIXED")
+            is_flat = (-0.22 <= chg_15m <= 0.22) and (-0.18 <= chg_5m <= 0.18)
+            allow_l = is_flat or ((bp >= e21_15 * 0.995) and (chg_15m >= -0.25) and (chg_5m >= -0.20))
+            allow_s = is_flat or ((bp <= e21_15 * 1.005) and (chg_15m <= 0.25) and (chg_5m <= 0.20))
+            if is_flat:
+                bias = "FLAT"
+            elif bp > e21_1h and allow_l:
+                bias = "BULL"
+            elif bp < e21_1h and allow_s:
+                bias = "BEAR"
+            else:
+                bias = "MIXED"
             return allow_l, allow_s, f"BTC:{bias}({chg_15m:+.2f}%)"
     except Exception:
         pass
@@ -197,14 +204,14 @@ def fetch_5m_oi_delta(base):
 def evaluate_coin(item, allow_l, allow_s):
     base, m, o, bn_px = item["base"], item["m"], item["o"], item["bn_px"]
     vol = max(m.get("vol", 0), o.get("vol", 0))
-    if vol < 15_000_000: return None
+    if vol < 8_000_000: return None
 
     px = bn_px if bn_px > 0 else (o.get("price") or m.get("price") or 0)
     if px <= 0: return None
 
     bb, ba = o.get("bb", px), o.get("ba", px)
     spread_pct = ((ba - bb) / px * 100.0) if (bb > 0 and ba >= bb) else 0.02
-    if spread_pct > 0.06: return None
+    if spread_pct > 0.08: return None
 
     df1 = fetch_candles(base, "1m", 25)
     df5 = fetch_candles(base, "5m", 65)
@@ -230,7 +237,7 @@ def evaluate_coin(item, allow_l, allow_s):
     adx_5, pdi_5, ndi_5 = adx_di(h5, l5, c5, 14)
     adx_15, _, _ = adx_di(h15, l15, c15, 14)
     atr_pct = (atr_val(h5, l5, c5, 14) / px) * 100.0
-    if atr_pct < 0.14 or atr_pct > 1.35: return None
+    if atr_pct < 0.12 or atr_pct > 1.50: return None
     tp_v = (h5 + l5 + c5) / 3.0
     vwap = float((tp_v * v5).tail(28).sum() / max(float(v5.tail(28).sum()), 1e-9))
 
@@ -245,21 +252,22 @@ def evaluate_coin(item, allow_l, allow_s):
     fund = m.get("fund", 0.0)
     oi_delta = fetch_5m_oi_delta(base)
 
+    # 5m + 15m Momentum & VWAP Alignment (1H acts as +8 score boost instead of hard block)
     long_trend = (
         allow_l and (not veto_l) and (imp_1m_l or live_5m_bull) and
-        (px > e21_1h) and (px > e21_15 > e50_15) and (px > e9_5 > e21_5 > e50_5) and (px > vwap) and
-        (adx_15 >= 18.0) and (adx_5 >= 18.0) and (pdi_5 > ndi_5) and
-        (52.0 <= rsi_5 <= 70.0) and (50.0 <= rsi_15 <= 68.0) and
-        (rvol >= 1.10) and (bar_body_pct >= 0.05) and (taker_delta >= 0.56) and
-        (tape_ratio >= 1.05) and (obi >= 0.85) and (fund <= 0.0005)
+        (px > e21_15) and (px > e9_5 > e21_5) and (px > vwap) and
+        (adx_5 >= 15.0) and (pdi_5 > ndi_5) and
+        (50.0 <= rsi_5 <= 72.0) and (48.0 <= rsi_15 <= 70.0) and
+        (rvol >= 0.90) and (bar_body_pct >= 0.02) and (taker_delta >= 0.52) and
+        (tape_ratio >= 0.98) and (obi >= 0.78) and (fund <= 0.0008)
     )
     short_trend = (
         allow_s and (not veto_s) and (imp_1m_s or live_5m_bear) and
-        (px < e21_1h) and (px < e21_15 < e50_15) and (px < e9_5 < e21_5 < e50_5) and (px < vwap) and
-        (adx_15 >= 18.0) and (adx_5 >= 18.0) and (ndi_5 > pdi_5) and
-        (30.0 <= rsi_5 <= 48.0) and (32.0 <= rsi_15 <= 50.0) and
-        (rvol >= 1.10) and (bar_body_pct <= -0.05) and (taker_delta <= 0.44) and
-        (tape_ratio <= 0.95) and (obi <= 1.18) and (fund >= -0.0005)
+        (px < e21_15) and (px < e9_5 < e21_5) and (px < vwap) and
+        (adx_5 >= 15.0) and (ndi_5 > pdi_5) and
+        (28.0 <= rsi_5 <= 50.0) and (30.0 <= rsi_15 <= 52.0) and
+        (rvol >= 0.90) and (bar_body_pct <= -0.02) and (taker_delta <= 0.48) and
+        (tape_ratio <= 1.02) and (obi <= 1.28) and (fund >= -0.0008)
     )
 
     if not long_trend and not short_trend:
@@ -267,23 +275,24 @@ def evaluate_coin(item, allow_l, allow_s):
 
     direction = "LONG" if long_trend else "SHORT"
     dist_e9 = abs(px - e9_5) / px * 100.0
-    if dist_e9 > 0.65:
+    if dist_e9 > 0.75:
         return None
 
-    score = 54
-    if (direction == "LONG" and imp_1m_l) or (direction == "SHORT" and imp_1m_s): score += 10
-    if (direction == "LONG" and tape_ratio >= 1.25) or (direction == "SHORT" and tape_ratio <= 0.80): score += 8
-    if adx_15 >= 24.0: score += 6
-    if adx_5 >= 24.0: score += 6
-    if rvol >= 1.45: score += 6
-    if oi_delta >= 0.15: score += 6
-    if (direction == "LONG" and obi >= 1.15) or (direction == "SHORT" and obi <= 0.85): score += 4
+    score = 56
+    if (direction == "LONG" and px > e21_1h) or (direction == "SHORT" and px < e21_1h): score += 8
+    if (direction == "LONG" and imp_1m_l) or (direction == "SHORT" and imp_1m_s): score += 8
+    if (direction == "LONG" and tape_ratio >= 1.18) or (direction == "SHORT" and tape_ratio <= 0.85): score += 6
+    if adx_15 >= 20.0: score += 5
+    if adx_5 >= 22.0: score += 5
+    if rvol >= 1.30: score += 5
+    if oi_delta >= 0.10: score += 4
+    if (direction == "LONG" and obi >= 1.10) or (direction == "SHORT" and obi <= 0.90): score += 3
 
-    if score < 74:
+    if score < 72:
         return None
 
-    sl_pct = round(min(max(atr_pct * 1.15, 0.42), 0.58), 2)
-    tp_pct = round(min(max(atr_pct * 1.35, 0.48), 0.65), 2)
+    sl_pct = round(min(max(atr_pct * 1.15, 0.40), 0.58), 2)
+    tp_pct = round(min(max(atr_pct * 1.35, 0.45), 0.65), 2)
     if direction == "LONG":
         tp = px * (1.0 + tp_pct / 100.0)
         sl = px * (1.0 - sl_pct / 100.0)
@@ -316,7 +325,7 @@ def run_market_scan(max_workers=12):
         m = mexc.get(base, {})
         o = okx.get(base, {})
         vol = max(m.get("vol", 0), o.get("vol", 0))
-        if vol >= 15_000_000:
+        if vol >= 8_000_000:
             candidates.append({"base": base, "m": m, "o": o, "vol": vol, "bn_px": bn_fapi_px.get(sym, 0.0)})
 
     candidates.sort(key=lambda x: x["vol"], reverse=True)
