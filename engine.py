@@ -26,6 +26,7 @@ PROTO = "https" + chr(58) + chr(47) + chr(47)
 WSS_PROTO = "wss" + chr(58) + chr(47) + chr(47)
 TV_WS_URL = WSS_PROTO + chr(46).join(["data", "tradingview", "com"]) + "/socket.io/websocket"
 TV_ORIGIN = PROTO + chr(46).join(["www", "tradingview", "com"])
+BINANCE_FAPI = PROTO + chr(46).join(["fapi", "binance", "com"]) + "/fapi/v1"
 OKX_API = PROTO + chr(46).join(["www", "okx", "com"]) + "/api/v5"
 MEXC_API = PROTO + chr(46).join(["contract", "mexc", "com"]) + "/api/v1/contract"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
@@ -98,7 +99,7 @@ def fetch_tv_websocket_candles(full_symbol, tf="15m", n_bars=110):
         ws = websocket.create_connection(
             TV_WS_URL,
             header=[f"Origin: {TV_ORIGIN}", "User-Agent: Mozilla/5.0"],
-            timeout=4.5,
+            timeout=4.0,
         )
         ws.send(_tv_pack("set_auth_token", ["unauthorized_user_token"]))
         ws.send(_tv_pack("chart_create_session", [chart_session, ""]))
@@ -107,14 +108,13 @@ def fetch_tv_websocket_candles(full_symbol, tf="15m", n_bars=110):
         ws.send(_tv_pack("create_series", [chart_session, "sds_1", "s1", "sds_sym_1", tv_res, n_bars, ""]))
 
         raw_chunks = ""
-        deadline = time.time() + 4.0
+        deadline = time.time() + 3.5
         while time.time() < deadline:
             msg = ws.recv()
             if not msg:
                 break
             if "~h~" in msg:
-                hb = re.findall(r"~m~\d+~m~~h~\d+", msg)
-                for h in hb:
+                for h in re.findall(r"~m~\d+~m~~h~\d+", msg):
                     ws.send(h)
             raw_chunks += msg
             if "series_completed" in msg or "symbol_error" in msg:
@@ -160,22 +160,28 @@ def fetch_smc_candles(exchange, tv_sym, base, tf="15m", n_bars=110):
 
     if exchange == "BINANCE" and tv_sym.endswith(".P"):
         try:
+            b_bar = {"1m": "1m", "5m": "5m", "15m": "15m", "1H": "1h", "4H": "4h", "1D": "1d"}.get(tf, "15m")
+            r = requests.get(
+                f"{BINANCE_FAPI}/klines",
+                params={"symbol": f"{base}USDT", "interval": b_bar, "limit": min(n_bars, 150)},
+                headers=HEADERS,
+                timeout=3.0,
+            ).json()
+            if isinstance(r, list) and len(r) >= 30:
+                rows = [{"open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in r]
+                return pd.DataFrame(rows), "TV-Backup(Binance)"
+        except Exception:
+            pass
+
+        try:
             okx_bar = {"1m": "1m", "5m": "5m", "15m": "15m", "1H": "1H", "4H": "4H", "1D": "1D"}.get(tf, "15m")
             r = requests.get(
                 f"{OKX_API}/market/candles",
                 params={"instId": f"{base}-USDT-SWAP", "bar": okx_bar, "limit": str(min(n_bars, 150))},
                 headers=HEADERS,
-                timeout=3.5,
+                timeout=3.0,
             ).json()
-            rows = []
-            for x in reversed(r.get("data", [])):
-                rows.append({
-                    "open": float(x[1]),
-                    "high": float(x[2]),
-                    "low": float(x[3]),
-                    "close": float(x[4]),
-                    "volume": float(x[5]),
-                })
+            rows = [{"open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in reversed(r.get("data", []))]
             if len(rows) >= 30:
                 return pd.DataFrame(rows), "TV-Backup(OKX)"
         except Exception:
@@ -187,7 +193,7 @@ def fetch_smc_candles(exchange, tv_sym, base, tf="15m", n_bars=110):
                 f"{MEXC_API}/kline/{base}_USDT",
                 params={"interval": m_bar},
                 headers=HEADERS,
-                timeout=3.5,
+                timeout=3.0,
             ).json().get("data", {})
             df_m = pd.DataFrame({
                 "open": r.get("open", [])[-n_bars:],
@@ -202,7 +208,7 @@ def fetch_smc_candles(exchange, tv_sym, base, tf="15m", n_bars=110):
             pass
 
     return pd.DataFrame(), "None"
-def prefilter_active_symbols(watchlist, style="Scalp", top_n=26):
+def prefilter_active_symbols(watchlist, style="Scalp", top_n=45):
     if not TV_TA_AVAILABLE or len(watchlist) <= top_n:
         return watchlist[:top_n]
     try:
@@ -326,7 +332,7 @@ def get_session_timing_info():
 
 def evaluate_smc_symbol(item, style="Scalp"):
     ex, tv_sym, disp, base = item
-    time.sleep(0.03)
+    time.sleep(0.02)
 
     if style == "Scalp":
         htf1, htf2, ltf = "1H", "15m", "5m"
@@ -349,29 +355,36 @@ def evaluate_smc_symbol(item, style="Scalp"):
     htf2_swing_hi = float(df_htf2["high"].iloc[-25:-2].max())
     htf2_swing_lo = float(df_htf2["low"].iloc[-25:-2].min())
 
-    sweep_low = float(df_ltf["low"].iloc[-10:].min())
-    sweep_high = float(df_ltf["high"].iloc[-10:].max())
-    prior_pool_lo = float(df_ltf["low"].iloc[-35:-10].min())
-    prior_pool_hi = float(df_ltf["high"].iloc[-35:-10].max())
+    sweep_low = float(df_ltf["low"].iloc[-12:].min())
+    sweep_high = float(df_ltf["high"].iloc[-12:].max())
+    prior_pool_lo = float(df_ltf["low"].iloc[-40:-12].min())
+    prior_pool_hi = float(df_ltf["high"].iloc[-40:-12].max())
 
-    bull_sweep = (sweep_low < prior_pool_lo or sweep_low < htf2_swing_lo or sweep_low < prev_htf1_lo) and (px > prior_pool_lo)
-    bear_sweep = (sweep_high > prior_pool_hi or sweep_high > htf2_swing_hi or sweep_high > prev_htf1_hi) and (px < prior_pool_hi)
+    bull_sweep = (sweep_low <= prior_pool_lo or sweep_low <= htf2_swing_lo or sweep_low <= prev_htf1_lo) and (px > prior_pool_lo)
+    bear_sweep = (sweep_high >= prior_pool_hi or sweep_high >= htf2_swing_hi or sweep_high >= prev_htf1_hi) and (px < prior_pool_hi)
 
-    idm_hi = float(df_ltf["high"].iloc[-12:-3].max())
-    idm_lo = float(df_ltf["low"].iloc[-12:-3].min())
+    idm_hi = float(df_ltf["high"].iloc[-14:-3].max())
+    idm_lo = float(df_ltf["low"].iloc[-14:-3].min())
     bull_mss = bull_sweep and (px > idm_hi)
     bear_mss = bear_sweep and (px < idm_lo)
 
-    if not bull_mss and not bear_mss:
+    last_o, last_c = float(df_ltf["open"].iloc[-1]), float(df_ltf["close"].iloc[-1])
+    prev_o, prev_c = float(df_ltf["open"].iloc[-2]), float(df_ltf["close"].iloc[-2])
+    bull_near = bull_sweep and (not bull_mss) and (last_c > last_o or prev_c > prev_o) and (px >= idm_hi * 0.996)
+    bear_near = bear_sweep and (not bear_mss) and (last_c < last_o or prev_c < prev_o) and (px <= idm_lo * 1.004)
+
+    if not (bull_mss or bear_mss or bull_near or bear_near):
         return None
-    direction = "LONG" if bull_mss else "SHORT"
+    direction = "LONG" if (bull_mss or bull_near) else "SHORT"
+    setup_state = "ENTRY NOW" if (bull_mss or bear_mss) else "NEAR ENTRY"
+
     poc = compute_volume_profile_poc(df_htf2)
     bull_eng, bear_eng = detect_untested_engulfing(df_htf2)
     bull_fvg, bear_fvg = detect_fvg_ob_ifvg(df_ltf)
     amd_phase = get_amd_phase_pkt()
 
-    confluences = ["Liq Sweep", "IDM+MSS"]
-    score = 68
+    confluences = [setup_state, "Liq Sweep", "IDM+MSS" if setup_state == "ENTRY NOW" else "Reclaim->MSS"]
+    score = 72 if setup_state == "ENTRY NOW" else 68
 
     if direction == "LONG":
         if bull_fvg:
@@ -380,10 +393,10 @@ def evaluate_smc_symbol(item, style="Scalp"):
         if bull_eng:
             confluences.append(f"{htf2} Untested Engulf")
             score += 6
-        if px >= poc * 0.995:
+        if px >= poc * 0.994:
             confluences.append("POC Support")
             score += 5
-        if sweep_low < prev_htf1_lo:
+        if sweep_low <= prev_htf1_lo:
             confluences.append(f"{htf1} Low Sweep")
             score += 6
     else:
@@ -393,10 +406,10 @@ def evaluate_smc_symbol(item, style="Scalp"):
         if bear_eng:
             confluences.append(f"{htf2} Untested Engulf")
             score += 6
-        if px <= poc * 1.005:
+        if px <= poc * 1.006:
             confluences.append("POC Reject")
             score += 5
-        if sweep_high > prev_htf1_hi:
+        if sweep_high >= prev_htf1_hi:
             confluences.append(f"{htf1} High Sweep")
             score += 6
 
@@ -405,10 +418,16 @@ def evaluate_smc_symbol(item, style="Scalp"):
         score += 4
 
     atr_ltf = float((df_ltf["high"] - df_ltf["low"]).tail(14).mean())
-    min_sl, max_sl = (0.28, 1.15) if style == "Scalp" else (0.60, 2.80)
+    min_sl, max_sl = (0.20, 1.80) if style == "Scalp" else (0.50, 3.20)
+    poc_pad = max(atr_ltf * 0.25, px * 0.0012)
 
     if direction == "LONG":
-        protected_sl = sweep_low - (atr_ltf * 0.35)
+        protected_sl = sweep_low - (atr_ltf * 0.30)
+        # Ensure SL clears below Volume Profile POC if POC sits near/above initial SL
+        if poc < px and protected_sl >= (poc - poc_pad):
+            protected_sl = poc - poc_pad
+            confluences.append("POC-Shield SL")
+
         sl_pct = ((px - protected_sl) / px) * 100.0
         if sl_pct < min_sl:
             protected_sl = px * (1.0 - min_sl / 100.0)
@@ -418,10 +437,15 @@ def evaluate_smc_symbol(item, style="Scalp"):
 
         opposing_tp = max(htf2_swing_hi, prev_htf1_hi)
         if opposing_tp <= px * (1.0 + (sl_pct * 2.0) / 100.0):
-            opposing_tp = px * (1.0 + (sl_pct * 2.5) / 100.0)
+            opposing_tp = px * (1.0 + (sl_pct * 2.3) / 100.0)
         tp_pct = ((opposing_tp - px) / px) * 100.0
     else:
-        protected_sl = sweep_high + (atr_ltf * 0.35)
+        protected_sl = sweep_high + (atr_ltf * 0.30)
+        # Ensure SL clears above Volume Profile POC if POC sits near/below initial SL
+        if poc > px and protected_sl <= (poc + poc_pad):
+            protected_sl = poc + poc_pad
+            confluences.append("POC-Shield SL")
+
         sl_pct = ((protected_sl - px) / px) * 100.0
         if sl_pct < min_sl:
             protected_sl = px * (1.0 + min_sl / 100.0)
@@ -431,11 +455,11 @@ def evaluate_smc_symbol(item, style="Scalp"):
 
         opposing_tp = min(htf2_swing_lo, prev_htf1_lo)
         if opposing_tp >= px * (1.0 - (sl_pct * 2.0) / 100.0):
-            opposing_tp = px * (1.0 - (sl_pct * 2.5) / 100.0)
+            opposing_tp = px * (1.0 - (sl_pct * 2.3) / 100.0)
         tp_pct = ((px - opposing_tp) / px) * 100.0
 
     rr = round(tp_pct / max(sl_pct, 1e-6), 2)
-    if rr < 2.0:
+    if rr < 1.8:
         return None
 
     score = min(score, 98)
@@ -443,6 +467,7 @@ def evaluate_smc_symbol(item, style="Scalp"):
 
     return {
         "Symbol": disp,
+        "State": setup_state,
         "Style": style,
         "Side": direction,
         "Score": score,
@@ -459,12 +484,12 @@ def evaluate_smc_symbol(item, style="Scalp"):
         "Source": src,
     }
 
-def run_smc_scan(style="Scalp", include_metals_fx=True, max_workers=8):
+def run_smc_scan(style="Scalp", include_metals_fx=True, max_workers=10):
     watchlist = list(CRYPTO_WATCHLIST)
     if include_metals_fx:
         watchlist.extend(METALS_FOREX_WATCHLIST)
 
-    candidates = prefilter_active_symbols(watchlist, style=style, top_n=26)
+    candidates = prefilter_active_symbols(watchlist, style=style, top_n=45)
     signals = []
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         futures = [ex.submit(evaluate_smc_symbol, item, style) for item in candidates]
@@ -476,5 +501,5 @@ def run_smc_scan(style="Scalp", include_metals_fx=True, max_workers=8):
             except Exception:
                 pass
 
-    signals.sort(key=lambda x: (x["Score"], x["RR"]), reverse=True)
+    signals.sort(key=lambda x: (x["State"] == "ENTRY NOW", x["Score"], x["RR"]), reverse=True)
     return signals, len(candidates), get_amd_phase_pkt()
