@@ -4,5 +4,4 @@ numpy
 requests
 pytz
 tradingview-ta
-git+https://github.com/rongardF/tvdatafeed.git
-
+websocket-client
