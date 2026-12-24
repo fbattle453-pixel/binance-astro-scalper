@@ -1,4 +1,8 @@
+import re
+import json
 import time
+import random
+import string
 import pytz
 import requests
 import numpy as np
@@ -7,10 +11,10 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
 try:
-    from tvDatafeed import TvDatafeed, Interval
-    TV_AVAILABLE = True
+    import websocket
+    WS_AVAILABLE = True
 except Exception:
-    TV_AVAILABLE = False
+    WS_AVAILABLE = False
 
 try:
     from tradingview_ta import get_multiple_analysis, Interval as TaInterval
@@ -19,6 +23,9 @@ except Exception:
     TV_TA_AVAILABLE = False
 
 PROTO = "https" + chr(58) + chr(47) + chr(47)
+WSS_PROTO = "wss" + chr(58) + chr(47) + chr(47)
+TV_WS_URL = WSS_PROTO + chr(46).join(["data", "tradingview", "com"]) + "/socket.io/websocket"
+TV_ORIGIN = PROTO + chr(46).join(["www", "tradingview", "com"])
 OKX_API = PROTO + chr(46).join(["www", "okx", "com"]) + "/api/v5"
 MEXC_API = PROTO + chr(46).join(["contract", "mexc", "com"]) + "/api/v1/contract"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
@@ -73,46 +80,83 @@ METALS_FOREX_WATCHLIST = [
     ("OANDA", "USDJPY", "USDJPY", "USDJPY"),
     ("FOREXCOM", "NAS100", "NAS100", "NAS100"),
 ]
-_TV_CLIENT = None
+def _tv_pack(func, args):
+    payload = json.dumps({"m": func, "p": args}, separators=(",", ":"))
+    return f"~m~{len(payload)}~m~{payload}"
 
-def get_tv_client():
-    global _TV_CLIENT
-    if not TV_AVAILABLE:
-        return None
-    if _TV_CLIENT is None:
-        try:
-            _TV_CLIENT = TvDatafeed()
-        except Exception:
-            _TV_CLIENT = None
-    return _TV_CLIENT
+def _tv_rand_id(prefix):
+    chars = string.ascii_lowercase + string.digits
+    return prefix + "".join(random.choice(chars) for _ in range(12))
 
-def _tv_interval(tf):
-    if not TV_AVAILABLE:
-        return None
-    mapping = {
-        "1m": Interval.in_1_minute,
-        "5m": Interval.in_5_minute,
-        "15m": Interval.in_15_minute,
-        "1H": Interval.in_1_hour,
-        "4H": Interval.in_4_hour,
-        "1D": Interval.in_daily,
-    }
-    return mapping.get(tf, Interval.in_15_minute)
+def fetch_tv_websocket_candles(full_symbol, tf="15m", n_bars=110):
+    if not WS_AVAILABLE:
+        return pd.DataFrame()
+    tv_res = {"1m": "1", "5m": "5", "15m": "15", "1H": "60", "4H": "240", "1D": "1D"}.get(tf, "15")
+    chart_session = _tv_rand_id("cs_")
+    ws = None
+    try:
+        ws = websocket.create_connection(
+            TV_WS_URL,
+            header=[f"Origin: {TV_ORIGIN}", "User-Agent: Mozilla/5.0"],
+            timeout=4.5,
+        )
+        ws.send(_tv_pack("set_auth_token", ["unauthorized_user_token"]))
+        ws.send(_tv_pack("chart_create_session", [chart_session, ""]))
+        sym_cfg = json.dumps({"symbol": full_symbol, "adjustment": "splits"})
+        ws.send(_tv_pack("resolve_symbol", [chart_session, "sds_sym_1", f"={sym_cfg}"]))
+        ws.send(_tv_pack("create_series", [chart_session, "sds_1", "s1", "sds_sym_1", tv_res, n_bars, ""]))
+
+        raw_chunks = ""
+        deadline = time.time() + 4.0
+        while time.time() < deadline:
+            msg = ws.recv()
+            if not msg:
+                break
+            if "~h~" in msg:
+                hb = re.findall(r"~m~\d+~m~~h~\d+", msg)
+                for h in hb:
+                    ws.send(h)
+            raw_chunks += msg
+            if "series_completed" in msg or "symbol_error" in msg:
+                break
+
+        bars = []
+        for m in re.finditer(r"~m~(\d+)~m~", raw_chunks):
+            start = m.end()
+            length = int(m.group(1))
+            chunk = raw_chunks[start:start + length]
+            if not chunk.startswith("{"):
+                continue
+            data = json.loads(chunk)
+            if data.get("m") in ("timescale_update", "du"):
+                series = data.get("p", [None, {}])[1]
+                s_data = series.get("sds_1", {}).get("s", [])
+                for item in s_data:
+                    v = item.get("v", [])
+                    if len(v) >= 5:
+                        bars.append({
+                            "open": float(v[1]),
+                            "high": float(v[2]),
+                            "low": float(v[3]),
+                            "close": float(v[4]),
+                            "volume": float(v[5]) if len(v) >= 6 else 1.0,
+                        })
+        if len(bars) >= 30:
+            return pd.DataFrame(bars[-n_bars:])
+    except Exception:
+        pass
+    finally:
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+    return pd.DataFrame()
 
 def fetch_smc_candles(exchange, tv_sym, base, tf="15m", n_bars=110):
-    tv = get_tv_client()
-    if tv is not None:
-        try:
-            df = tv.get_hist(symbol=tv_sym, exchange=exchange, interval=_tv_interval(tf), n_bars=n_bars)
-            if df is not None and len(df) >= 30:
-                out = df[["open", "high", "low", "close", "volume"]].copy().reset_index(drop=True)
-                for col in out.columns:
-                    out[col] = pd.to_numeric(out[col], errors="coerce")
-                out = out.dropna()
-                if len(out) >= 30:
-                    return out, "TradingView"
-        except Exception:
-            pass
+    df_tv = fetch_tv_websocket_candles(f"{exchange}:{tv_sym}", tf=tf, n_bars=n_bars)
+    if len(df_tv) >= 30:
+        return df_tv, "TV-WebSocket"
 
     if exchange == "BINANCE" and tv_sym.endswith(".P"):
         try:
