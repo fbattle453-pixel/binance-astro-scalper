@@ -135,19 +135,20 @@ if st.session_state.auto_running:
             st.session_state.last_amd_status = amd_stat
             st.session_state.scanned_count = scanned_n
 
-            if signals:
+                        if signals:
                 st.session_state.saved_df = pd.DataFrame(signals)
                 if tg_enabled:
-                    for row in signals:
-                        if row["Score"] < min_score:
-                            continue
-                        if safe_only and row["Tier"] != "SAFE":
-                            continue
+                    tg_df = st.session_state.saved_df[st.session_state.saved_df["Score"] >= min_score]
+                    if safe_only:
+                        tg_df = tg_df[tg_df["Tier"] == "SAFE"]
+                    top_tg_rows = tg_df.head(3).to_dict("records")
+
+                    for rank, row in enumerate(top_tg_rows, start=1):
                         alert_key = f"{smc_style}_{row['Symbol']}_{row['Side']}_{datetime.now().strftime('%Y%m%d_%H')}"
                         if alert_key not in st.session_state.alerted_keys:
                             st.session_state.alerted_keys.add(alert_key)
                             msg = (
-                                f"<b>SMC {row['Style'].upper()} {row['Side']} — {row['Symbol']}</b>\n"
+                                f"<b>#{rank} TOP SMC {row['Style'].upper()} {row['Side']} — {row['Symbol']}</b>\n"
                                 f"Score: <b>{row['Score']}</b> ({row['Tier']}) | R:R <b>1:{row['RR']}</b>\n"
                                 f"Entry: <code>{format_price(row['Entry'])}</code>\n"
                                 f"Opposing TP (+{row['TP_Pct']}%): <code>{format_price(row['TP'])}</code>\n"
