@@ -54,7 +54,6 @@ if "last_amd_status" not in st.session_state:
     st.session_state.last_amd_status = "READY"
 if "scanned_count" not in st.session_state:
     st.session_state.scanned_count = 0
-
 with st.sidebar:
     st.header("SMC Strategy Controls")
     smc_style = st.radio("Trading Style", ["Scalp", "Day"], horizontal=True)
@@ -120,7 +119,6 @@ if col_btn3.button("Clear Table", use_container_width=True):
 
 mode_txt = f"RUNNING (every {scan_interval}s)" if st.session_state.auto_running else "PAUSED (Click Start Auto-Scan)"
 col_info.markdown(f"**Scanner Status:** `{mode_txt}`")
-
 if st.session_state.auto_running:
     if safe_window_on and not timing["in_safe_window"]:
         st.warning("Safe Timing Window Filter is ON: paused outside safe PKT hours or during :58–:04 rollover (turn toggle OFF in sidebar for 24/7 scanning).")
@@ -135,7 +133,7 @@ if st.session_state.auto_running:
             st.session_state.last_amd_status = amd_stat
             st.session_state.scanned_count = scanned_n
 
-                        if signals:
+            if signals:
                 st.session_state.saved_df = pd.DataFrame(signals)
                 if tg_enabled:
                     tg_df = st.session_state.saved_df[st.session_state.saved_df["Score"] >= min_score]
@@ -214,4 +212,3 @@ if st.session_state.auto_running:
     wait_sec = 10 if (safe_window_on and not timing["in_safe_window"]) else scan_interval
     time.sleep(wait_sec)
     st.rerun()
-
