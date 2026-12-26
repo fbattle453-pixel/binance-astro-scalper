@@ -339,16 +339,25 @@ def evaluate_smc_symbol(item, style="Scalp"):
     else:
         htf1, htf2, ltf = "1D", "4H", "15m"
 
-    df_htf1, src = fetch_smc_candles(ex, tv_sym, base, htf1, 90)
+    df_htf1, src = fetch_smc_candles(ex, tv_sym, base, htf1, 110)
     df_htf2, _ = fetch_smc_candles(ex, tv_sym, base, htf2, 100)
     df_ltf, _ = fetch_smc_candles(ex, tv_sym, base, ltf, 110)
 
-    if len(df_htf1) < 35 or len(df_htf2) < 40 or len(df_ltf) < 45:
+    if len(df_htf1) < 55 or len(df_htf2) < 40 or len(df_ltf) < 45:
         return None
 
     px = float(df_ltf["close"].iloc[-1])
     if px <= 0:
         return None
+
+    # Higher-Timeframe EMA Trend Alignment Gate (blocks counter-trend traps like NEARUSDT)
+    htf_close = df_htf1["close"]
+    ema20 = float(htf_close.ewm(span=20, adjust=False).mean().iloc[-1])
+    ema50 = float(htf_close.ewm(span=50, adjust=False).mean().iloc[-1])
+    ema90 = float(htf_close.ewm(span=90, adjust=False).mean().iloc[-1])
+
+    htf_bull_trend = (px > ema90) and (ema20 >= ema50 * 0.999)
+    htf_bear_trend = (px < ema90) and (ema20 <= ema50 * 1.001)
 
     prev_htf1_hi = float(df_htf1["high"].iloc[-2])
     prev_htf1_lo = float(df_htf1["low"].iloc[-2])
@@ -373,18 +382,35 @@ def evaluate_smc_symbol(item, style="Scalp"):
     bull_near = bull_sweep and (not bull_mss) and (last_c > last_o or prev_c > prev_o) and (px >= idm_hi * 0.996)
     bear_near = bear_sweep and (not bear_mss) and (last_c < last_o or prev_c < prev_o) and (px <= idm_lo * 1.004)
 
-    if not (bull_mss or bear_mss or bull_near or bear_near):
+    want_long = bull_mss or bull_near
+    want_short = bear_mss or bear_near
+
+    # Enforce HTF trend alignment: only allow LONGS in HTF uptrend and SHORTS in HTF downtrend
+    if want_long and not htf_bull_trend:
+        want_long = False
+    if want_short and not htf_bear_trend:
+        want_short = False
+
+    if not (want_long or want_short):
         return None
-    direction = "LONG" if (bull_mss or bull_near) else "SHORT"
+    direction = "LONG" if want_long else "SHORT"
     setup_state = "ENTRY NOW" if (bull_mss or bear_mss) else "NEAR ENTRY"
 
     poc = compute_volume_profile_poc(df_htf2)
+
+    # Anti-Chase POC Proximity Filter: reject entries stretched too far from Volume POC
+    max_poc_stretch = 0.0045 if style == "Scalp" else 0.0110
+    if direction == "LONG" and px > poc * (1.0 + max_poc_stretch):
+        return None
+    if direction == "SHORT" and px < poc * (1.0 - max_poc_stretch):
+        return None
+
     bull_eng, bear_eng = detect_untested_engulfing(df_htf2)
     bull_fvg, bear_fvg = detect_fvg_ob_ifvg(df_ltf)
     amd_phase = get_amd_phase_pkt()
 
-    confluences = [setup_state, "Liq Sweep", "IDM+MSS" if setup_state == "ENTRY NOW" else "Reclaim->MSS"]
-    score = 72 if setup_state == "ENTRY NOW" else 68
+    confluences = [setup_state, f"{htf1} Trend Aligned", "Liq Sweep", "IDM+MSS" if setup_state == "ENTRY NOW" else "Reclaim->MSS"]
+    score = 76 if setup_state == "ENTRY NOW" else 72
 
     if direction == "LONG":
         if bull_fvg:
@@ -393,12 +419,12 @@ def evaluate_smc_symbol(item, style="Scalp"):
         if bull_eng:
             confluences.append(f"{htf2} Untested Engulf")
             score += 6
-        if px >= poc * 0.994:
-            confluences.append("POC Support")
+        if abs(px - poc) / px <= 0.0030:
+            confluences.append("POC Zone Entry")
             score += 5
         if sweep_low <= prev_htf1_lo:
             confluences.append(f"{htf1} Low Sweep")
-            score += 6
+            score += 5
     else:
         if bear_fvg:
             confluences.append(f"{ltf} {bear_fvg}")
@@ -406,16 +432,16 @@ def evaluate_smc_symbol(item, style="Scalp"):
         if bear_eng:
             confluences.append(f"{htf2} Untested Engulf")
             score += 6
-        if px <= poc * 1.006:
-            confluences.append("POC Reject")
+        if abs(px - poc) / px <= 0.0030:
+            confluences.append("POC Zone Entry")
             score += 5
         if sweep_high >= prev_htf1_hi:
             confluences.append(f"{htf1} High Sweep")
-            score += 6
+            score += 5
 
     if amd_phase in ("MANIPULATION", "DISTRIBUTION"):
         confluences.append(f"AMD:{amd_phase}")
-        score += 4
+        score += 3
 
     atr_ltf = float((df_ltf["high"] - df_ltf["low"]).tail(14).mean())
     min_sl, max_sl = (0.20, 1.80) if style == "Scalp" else (0.50, 3.20)
@@ -423,7 +449,6 @@ def evaluate_smc_symbol(item, style="Scalp"):
 
     if direction == "LONG":
         protected_sl = sweep_low - (atr_ltf * 0.30)
-        # Ensure SL clears below Volume Profile POC if POC sits near/above initial SL
         if poc < px and protected_sl >= (poc - poc_pad):
             protected_sl = poc - poc_pad
             confluences.append("POC-Shield SL")
@@ -441,7 +466,6 @@ def evaluate_smc_symbol(item, style="Scalp"):
         tp_pct = ((opposing_tp - px) / px) * 100.0
     else:
         protected_sl = sweep_high + (atr_ltf * 0.30)
-        # Ensure SL clears above Volume Profile POC if POC sits near/below initial SL
         if poc > px and protected_sl <= (poc + poc_pad):
             protected_sl = poc + poc_pad
             confluences.append("POC-Shield SL")
