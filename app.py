@@ -192,7 +192,7 @@ if not df_show.empty:
             <div style="background:#141923; border:1px solid {side_color}; border-radius:10px; padding:14px;">
                 <h4 style="margin:0; color:{side_color};">{r['Symbol']} — {r['Side']} [{r['State']}]</h4>
                 <p style="margin:4px 0 8px 0; font-size:13px; color:#94a3b8;">Score: <b>{r['Score']}</b> ({r['Tier']}) | R:R <b>1:{r['RR']}</b> | {r['Source']}</p>
-                <p style="margin:3px 0;"><b>{entry_caption}:</b> <code>{format_price(r['Entry'])}</code></p>
+                <p style="margin:3px 0; color:#f8fafc;"><b>{entry_caption}:</b> <code>{format_price(r['Entry'])}</code></p>
                 <p style="margin:3px 0; color:#10b981;"><b>Expected TP (+{r['TP_Pct']}%):</b> <code>{format_price(r['TP'])}</code> (+${est_tp_usd})</p>
                 <p style="margin:3px 0; color:#f87171;"><b>Rational SL (-{r['SL_Pct']}%):</b> <code>{format_price(r['SL'])}</code> (-${est_sl_usd})</p>
                 <p style="margin:3px 0; color:#38bdf8;"><b>Volume POC:</b> <code>{format_price(r['POC'])}</code> | {r['AMD']}</p>
