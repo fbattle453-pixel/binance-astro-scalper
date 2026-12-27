@@ -14,8 +14,11 @@ st.set_page_config(
 st.markdown("""
 <style>
     .block-container { padding-top: 1.0rem; padding-bottom: 1.5rem; }
-    .metric-box { background: #141923; border: 1px solid #263042; border-radius: 10px; padding: 12px 14px; text-align: center; }
-    .session-banner { padding: 10px 14px; border-radius: 8px; font-weight: 600; margin-bottom: 12px; }
+        .metric-box { background: #141923; border: 1px solid #263042; border-radius: 10px; padding: 12px 14px; text-align: center; color: #f8fafc !important; }
+    .metric-box small { color: #94a3b8 !important; font-size: 13px; }
+    .metric-box b { color: #ffffff !important; font-size: 16px; }
+    .session-banner { padding: 10px 14px; border-radius: 8px; font-weight: 600; margin-bottom: 12px; color: #ffffff !important; }
+
 </style>
 """, unsafe_allow_html=True)
 
