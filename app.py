@@ -125,7 +125,7 @@ if st.session_state.auto_running:
         st.warning("Safe Timing Window Filter is ON: paused outside safe PKT hours or during :58–:04 rollover (turn toggle OFF in sidebar for 24/7 scanning).")
     else:
         tf_desc = "1H / 15m / 5m" if smc_style == "Scalp" else "1D / 4H / 15m"
-        spin_msg = f"Scanning wide Crypto Futures{' + Gold/Forex' if include_metals_fx else ''} via TradingView ({tf_desc}: Sweep + IDM/MSS + FVG/OB + POC + AMD)..."
+        spin_msg = f"Scanning wide Crypto Futures{' + Gold/Forex' if include_metals_fx else ''} via TradingView ({tf_desc}: Sweep + IDM/MSS + Breaker/FVG + POC + AMD)..."
         with st.spinner(spin_msg):
             signals, scanned_n, amd_stat = run_smc_scan(
                 style=smc_style, include_metals_fx=include_metals_fx, max_workers=8
@@ -146,12 +146,14 @@ if st.session_state.auto_running:
                         alert_key = f"{smc_style}_{row['Symbol']}_{row['Side']}_{datetime.now().strftime('%Y%m%d_%H')}"
                         if alert_key not in st.session_state.alerted_keys:
                             st.session_state.alerted_keys.add(alert_key)
+                            live_p = row.get("Live_Px", row["Entry"])
+                            entry_lbl = "Entry Zone (Active Now)" if row["State"] == "ENTRY NOW" else f"Safe Limit Entry (Live: {format_price(live_p)})"
                             msg = (
-                                f"<b>#{rank} TOP SMC {row['Style'].upper()} {row['Side']} — {row['Symbol']}</b>\n"
+                                f"<b>#{rank} [{row['State']}] SMC {row['Style'].upper()} {row['Side']} — {row['Symbol']}</b>\n"
                                 f"Score: <b>{row['Score']}</b> ({row['Tier']}) | R:R <b>1:{row['RR']}</b>\n"
-                                f"Entry: <code>{format_price(row['Entry'])}</code>\n"
-                                f"Opposing TP (+{row['TP_Pct']}%): <code>{format_price(row['TP'])}</code>\n"
-                                f"Protected SL (-{row['SL_Pct']}%): <code>{format_price(row['SL'])}</code>\n"
+                                f"{entry_lbl}: <code>{format_price(row['Entry'])}</code>\n"
+                                f"Expected TP (+{row['TP_Pct']}%): <code>{format_price(row['TP'])}</code>\n"
+                                f"Rational SL (-{row['SL_Pct']}%): <code>{format_price(row['SL'])}</code>\n"
                                 f"Volume POC: <code>{format_price(row['POC'])}</code> | {row['AMD']}\n"
                                 f"Confluence: {row['Confluence']}"
                             )
@@ -184,14 +186,16 @@ if not df_show.empty:
         est_tp_usd = round(pos_size * (r["TP_Pct"] / 100.0), 2)
         est_sl_usd = round(pos_size * (r["SL_Pct"] / 100.0), 2)
         side_color = "#10b981" if r["Side"] == "LONG" else "#ef4444"
+        live_p = r.get("Live_Px", r["Entry"])
+        entry_caption = "Entry Zone (Active Now)" if r["State"] == "ENTRY NOW" else f"Safe Limit Entry (Live: {format_price(live_p)})"
         with cols[idx]:
             st.markdown(f"""
             <div style="background:#141923; border:1px solid {side_color}; border-radius:10px; padding:14px;">
-                <h4 style="margin:0; color:{side_color};">{r['Symbol']} — {r['Side']} ({r['Tier']})</h4>
-                <p style="margin:4px 0 8px 0; font-size:13px; color:#94a3b8;">Score: <b>{r['Score']}</b> | R:R <b>1:{r['RR']}</b> | Feed: {r['Source']}</p>
-                <p style="margin:3px 0;"><b>Entry Zone:</b> <code>{format_price(r['Entry'])}</code></p>
-                <p style="margin:3px 0; color:#10b981;"><b>Opposing TP (+{r['TP_Pct']}%):</b> <code>{format_price(r['TP'])}</code> (+${est_tp_usd})</p>
-                <p style="margin:3px 0; color:#f87171;"><b>Protected SL (-{r['SL_Pct']}%):</b> <code>{format_price(r['SL'])}</code> (-${est_sl_usd})</p>
+                <h4 style="margin:0; color:{side_color};">{r['Symbol']} — {r['Side']} [{r['State']}]</h4>
+                <p style="margin:4px 0 8px 0; font-size:13px; color:#94a3b8;">Score: <b>{r['Score']}</b> ({r['Tier']}) | R:R <b>1:{r['RR']}</b> | {r['Source']}</p>
+                <p style="margin:3px 0;"><b>{entry_caption}:</b> <code>{format_price(r['Entry'])}</code></p>
+                <p style="margin:3px 0; color:#10b981;"><b>Expected TP (+{r['TP_Pct']}%):</b> <code>{format_price(r['TP'])}</code> (+${est_tp_usd})</p>
+                <p style="margin:3px 0; color:#f87171;"><b>Rational SL (-{r['SL_Pct']}%):</b> <code>{format_price(r['SL'])}</code> (-${est_sl_usd})</p>
                 <p style="margin:3px 0; color:#38bdf8;"><b>Volume POC:</b> <code>{format_price(r['POC'])}</code> | {r['AMD']}</p>
                 <hr style="border-color:#263042; margin:8px 0;">
                 <small style="color:#cbd5e1;"><b>SMC:</b> {r['Confluence']}</small>
@@ -202,6 +206,8 @@ if not df_show.empty:
     st.subheader("All Qualified SMC Setups")
     disp = df_show.copy()
     disp["Entry"] = disp["Entry"].apply(format_price)
+    if "Live_Px" in disp.columns:
+        disp["Live_Px"] = disp["Live_Px"].apply(format_price)
     disp["TP"] = disp["TP"].apply(format_price)
     disp["SL"] = disp["SL"].apply(format_price)
     disp["POC"] = disp["POC"].apply(format_price)
