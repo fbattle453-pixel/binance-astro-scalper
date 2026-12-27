@@ -293,7 +293,7 @@ def get_amd_phase_pkt():
     if 5.0 <= hr < 12.0:
         return "ASIA-ACCUM"
     if (12.0 <= hr < 14.5) or (17.5 <= hr < 20.25):
-        return "MANIPULATION"
+        return "Sweep-Window"
     if (14.5 <= hr < 17.5) or (20.25 <= hr <= 23.5):
         return "DISTRIBUTION"
     return "NY-LATE"
@@ -330,7 +330,22 @@ def get_session_timing_info():
         "amd": get_amd_phase_pkt(),
     }
 
-def evaluate_smc_symbol(item, style="Scalp"):
+def get_btc_market_regime():
+    df_btc, _ = fetch_smc_candles("BINANCE", "BTCUSDT.P", "BTC", "1H", 40)
+    if len(df_btc) < 25:
+        return "NEUTRAL", 0.0
+    c = df_btc["close"]
+    cur = float(c.iloc[-1])
+    prev_12h = float(c.iloc[-13])
+    ema20 = float(c.ewm(span=20, adjust=False).mean().iloc[-1])
+    chg_pct = ((cur - prev_12h) / max(prev_12h, 1e-9)) * 100.0
+    if chg_pct >= 0.85 and cur > ema20:
+        return "BULLISH", round(chg_pct, 2)
+    if chg_pct <= -0.85 and cur < ema20:
+        return "BEARISH", round(chg_pct, 2)
+    return "NEUTRAL", round(chg_pct, 2)
+
+def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     ex, tv_sym, disp, base = item
     time.sleep(0.02)
 
@@ -350,7 +365,6 @@ def evaluate_smc_symbol(item, style="Scalp"):
     if px <= 0:
         return None
 
-    # Higher-Timeframe EMA Trend Alignment Gate (blocks counter-trend traps like NEARUSDT)
     htf_close = df_htf1["close"]
     ema20 = float(htf_close.ewm(span=20, adjust=False).mean().iloc[-1])
     ema50 = float(htf_close.ewm(span=50, adjust=False).mean().iloc[-1])
@@ -382,14 +396,16 @@ def evaluate_smc_symbol(item, style="Scalp"):
     bull_near = bull_sweep and (not bull_mss) and (last_c > last_o or prev_c > prev_o) and (px >= idm_hi * 0.996)
     bear_near = bear_sweep and (not bear_mss) and (last_c < last_o or prev_c < prev_o) and (px <= idm_lo * 1.004)
 
-    want_long = bull_mss or bull_near
-    want_short = bear_mss or bear_near
+    want_long = (bull_mss or bull_near) and htf_bull_trend
+    want_short = (bear_mss or bear_near) and htf_bear_trend
 
-    # Enforce HTF trend alignment: only allow LONGS in HTF uptrend and SHORTS in HTF downtrend
-    if want_long and not htf_bull_trend:
-        want_long = False
-    if want_short and not htf_bear_trend:
-        want_short = False
+    # BTC Market Regime Filter for Crypto Altcoins
+    is_altcoin = (ex == "BINANCE") and (base not in ("BTC", "XAU"))
+    if is_altcoin:
+        if btc_regime == "BULLISH" and want_short:
+            want_short = False
+        elif btc_regime == "BEARISH" and want_long:
+            want_long = False
 
     if not (want_long or want_short):
         return None
@@ -398,7 +414,6 @@ def evaluate_smc_symbol(item, style="Scalp"):
 
     poc = compute_volume_profile_poc(df_htf2)
 
-    # Anti-Chase POC Proximity Filter: reject entries stretched too far from Volume POC
     max_poc_stretch = 0.0045 if style == "Scalp" else 0.0110
     if direction == "LONG" and px > poc * (1.0 + max_poc_stretch):
         return None
@@ -410,7 +425,11 @@ def evaluate_smc_symbol(item, style="Scalp"):
     amd_phase = get_amd_phase_pkt()
 
     confluences = [setup_state, f"{htf1} Trend Aligned", "Liq Sweep", "IDM+MSS" if setup_state == "ENTRY NOW" else "Reclaim->MSS"]
-    score = 76 if setup_state == "ENTRY NOW" else 72
+    score = 75 if setup_state == "ENTRY NOW" else 71
+
+    if is_altcoin and ((direction == "LONG" and btc_regime == "BULLISH") or (direction == "SHORT" and btc_regime == "BEARISH")):
+        confluences.append(f"BTC-{btc_regime}")
+        score += 4
 
     if direction == "LONG":
         if bull_fvg:
@@ -439,7 +458,7 @@ def evaluate_smc_symbol(item, style="Scalp"):
             confluences.append(f"{htf1} High Sweep")
             score += 5
 
-    if amd_phase in ("MANIPULATION", "DISTRIBUTION"):
+    if amd_phase in ("Sweep-Window", "DISTRIBUTION"):
         confluences.append(f"AMD:{amd_phase}")
         score += 3
 
@@ -509,14 +528,22 @@ def evaluate_smc_symbol(item, style="Scalp"):
     }
 
 def run_smc_scan(style="Scalp", include_metals_fx=True, max_workers=10):
+    pkt = pytz.timezone("Asia/Karachi")
+    now_pkt = datetime.now(pkt)
+    # Weekend guard: OANDA & FOREXCOM are closed Sat/Sun until Mon 04:00 AM PKT
+    is_fx_closed = (now_pkt.weekday() in (5, 6)) or (now_pkt.weekday() == 0 and now_pkt.hour < 4)
+
     watchlist = list(CRYPTO_WATCHLIST)
     if include_metals_fx:
-        watchlist.extend(METALS_FOREX_WATCHLIST)
+        for item in METALS_FOREX_WATCHLIST:
+            if item[0] == "BINANCE" or not is_fx_closed:
+                watchlist.append(item)
 
+    btc_regime, btc_chg = get_btc_market_regime()
     candidates = prefilter_active_symbols(watchlist, style=style, top_n=45)
     signals = []
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        futures = [ex.submit(evaluate_smc_symbol, item, style) for item in candidates]
+        futures = [ex.submit(evaluate_smc_symbol, item, style, btc_regime) for item in candidates]
         for f in futures:
             try:
                 res = f.result()
@@ -526,4 +553,5 @@ def run_smc_scan(style="Scalp", include_metals_fx=True, max_workers=10):
                 pass
 
     signals.sort(key=lambda x: (x["State"] == "ENTRY NOW", x["Score"], x["RR"]), reverse=True)
-    return signals, len(candidates), get_amd_phase_pkt()
+    status_label = f"{get_amd_phase_pkt()} | BTC:{btc_regime}({btc_chg:+}%)"
+    return signals, len(candidates), status_label
