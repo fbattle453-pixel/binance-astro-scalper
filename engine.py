@@ -393,6 +393,7 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         return None
 
     px = float(df_ltf["close"].iloc[-1])
+    closed_ltf = float(df_ltf["close"].iloc[-2])
     if px <= 0:
         return None
 
@@ -421,8 +422,8 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
 
     idm_hi = float(df_ltf["high"].iloc[-16:-3].max())
     idm_lo = float(df_ltf["low"].iloc[-16:-3].min())
-    bull_mss = bull_sweep and (px > idm_hi)
-    bear_mss = bear_sweep and (px < idm_lo)
+    bull_mss = bull_sweep and (closed_ltf > idm_hi) and (px > idm_hi)
+    bear_mss = bear_sweep and (closed_ltf < idm_lo) and (px < idm_lo)
 
     last_o, last_c = float(df_ltf["open"].iloc[-1]), float(df_ltf["close"].iloc[-1])
     prev_o, prev_c = float(df_ltf["open"].iloc[-2]), float(df_ltf["close"].iloc[-2])
@@ -448,6 +449,12 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     bull_zones, bear_zones = detect_breaker_and_fvg_zones(df_ltf)
     zones = bull_zones if direction == "LONG" else bear_zones
     amd_phase = get_amd_phase_pkt()
+
+    ltf_close = df_ltf["close"]
+    ema9_ltf = float(ltf_close.ewm(span=9, adjust=False).mean().iloc[-2])
+    ema21_ltf = float(ltf_close.ewm(span=21, adjust=False).mean().iloc[-2])
+    ema9_21_bull = (ema9_ltf > ema21_ltf) and (closed_ltf > ema9_ltf)
+    ema9_21_bear = (ema9_ltf < ema21_ltf) and (closed_ltf < ema9_ltf)
 
     zone_low, zone_high = None, None
     if zones:
@@ -526,6 +533,10 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         confluences.append(f"AMD:{amd_phase}")
         score += 3
 
+    if (direction == "LONG" and ema9_21_bull) or (direction == "SHORT" and ema9_21_bear):
+        confluences.append(f"{ltf} EMA9>21" if direction == "LONG" else f"{ltf} EMA9<21")
+        score += 4
+
     score = min(score, 98)
     tier = "SAFE" if score >= 82 else "MODERATE"
 
@@ -597,7 +608,6 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         "Confluence": " + ".join(confluences),
         "Source": src,
     }
-
 def run_smc_scan(style="Scalp", include_metals_fx=True, max_workers=10):
     pkt = pytz.timezone("Asia/Karachi")
     now_pkt = datetime.now(pkt)
