@@ -275,7 +275,7 @@ def detect_breaker_and_fvg_zones(df):
         return None, None
     bull_res, bear_res = None, None
 
-    for i in range(len(df) - 14, len(df) - 4):
+    for i in range(len(df) - 16, len(df) - 3):
         o_b, c_b = float(df["open"].iloc[i]), float(df["close"].iloc[i])
         l_b, h_b = float(df["low"].iloc[i]), float(df["high"].iloc[i])
         if c_b > o_b:
@@ -289,7 +289,7 @@ def detect_breaker_and_fvg_zones(df):
             if post_high > h_b and post_close < l_b:
                 bear_res = {"bb": (l_b, h_b), "fvg": None, "overlap": False}
 
-    for i in range(len(df) - 10, len(df) - 2):
+    for i in range(len(df) - 12, len(df) - 2):
         h0, l0 = float(df["high"].iloc[i]), float(df["low"].iloc[i])
         o1, c1 = float(df["open"].iloc[i + 1]), float(df["close"].iloc[i + 1])
         h1, l1 = float(df["high"].iloc[i + 1]), float(df["low"].iloc[i + 1])
@@ -297,7 +297,7 @@ def detect_breaker_and_fvg_zones(df):
         body1 = abs(c1 - o1)
         rng1 = max(h1 - l1, 1e-9)
 
-        if l2 > h0 and c1 > o1 and (body1 / rng1) >= 0.50:
+        if l2 > h0 and c1 > o1 and (body1 / rng1) >= 0.45:
             if bull_res is None:
                 bull_res = {"bb": None, "fvg": (h0, l2), "overlap": False}
             else:
@@ -307,7 +307,7 @@ def detect_breaker_and_fvg_zones(df):
                     if max(bb_l, h0) <= min(bb_h, l2):
                         bull_res["overlap"] = True
 
-        if h2 < l0 and c1 < o1 and (body1 / rng1) >= 0.50:
+        if h2 < l0 and c1 < o1 and (body1 / rng1) >= 0.45:
             if bear_res is None:
                 bear_res = {"bb": None, "fvg": (h2, l0), "overlap": False}
             else:
@@ -318,7 +318,6 @@ def detect_breaker_and_fvg_zones(df):
                         bear_res["overlap"] = True
 
     return bull_res, bear_res
-
 def get_amd_phase_pkt():
     pkt = pytz.timezone("Asia/Karachi")
     now = datetime.now(pkt)
@@ -412,23 +411,23 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     htf2_major_hi = float(df_htf2["high"].iloc[-45:-2].max())
     htf2_major_lo = float(df_htf2["low"].iloc[-45:-2].min())
 
-    sweep_low = float(df_ltf["low"].iloc[-12:].min())
-    sweep_high = float(df_ltf["high"].iloc[-12:].max())
-    prior_pool_lo = float(df_ltf["low"].iloc[-40:-12].min())
-    prior_pool_hi = float(df_ltf["high"].iloc[-40:-12].max())
+    sweep_low = float(df_ltf["low"].iloc[-24:].min())
+    sweep_high = float(df_ltf["high"].iloc[-24:].max())
+    prior_pool_lo = float(df_ltf["low"].iloc[-60:-24].min())
+    prior_pool_hi = float(df_ltf["high"].iloc[-60:-24].max())
 
     bull_sweep = (sweep_low <= prior_pool_lo or sweep_low <= htf2_near_lo or sweep_low <= prev_htf1_lo) and (px > prior_pool_lo)
     bear_sweep = (sweep_high >= prior_pool_hi or sweep_high >= htf2_near_hi or sweep_high >= prev_htf1_hi) and (px < prior_pool_hi)
 
-    idm_hi = float(df_ltf["high"].iloc[-14:-3].max())
-    idm_lo = float(df_ltf["low"].iloc[-14:-3].min())
+    idm_hi = float(df_ltf["high"].iloc[-16:-3].max())
+    idm_lo = float(df_ltf["low"].iloc[-16:-3].min())
     bull_mss = bull_sweep and (px > idm_hi)
     bear_mss = bear_sweep and (px < idm_lo)
 
     last_o, last_c = float(df_ltf["open"].iloc[-1]), float(df_ltf["close"].iloc[-1])
     prev_o, prev_c = float(df_ltf["open"].iloc[-2]), float(df_ltf["close"].iloc[-2])
-    bull_near = bull_sweep and (not bull_mss) and (last_c > last_o or prev_c > prev_o) and (px >= idm_hi * 0.996)
-    bear_near = bear_sweep and (not bear_mss) and (last_c < last_o or prev_c < prev_o) and (px <= idm_lo * 1.004)
+    bull_near = bull_sweep and (not bull_mss) and (last_c > last_o or prev_c > prev_o) and (px >= idm_hi * 0.992)
+    bear_near = bear_sweep and (not bear_mss) and (last_c < last_o or prev_c < prev_o) and (px <= idm_lo * 1.008)
 
     want_long = (bull_mss or bull_near) and htf_bull_trend
     want_short = (bear_mss or bear_near) and htf_bear_trend
@@ -464,7 +463,7 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     in_entry_zone = True
     if zone_low is not None and zone_high is not None and zone_high >= zone_low:
         zone_mid = (zone_low + zone_high) / 2.0
-        pad = px * (0.0020 if style == "Scalp" else 0.0045)
+        pad = px * (0.0025 if style == "Scalp" else 0.0050)
         in_entry_zone = (zone_low - pad) <= px <= (zone_high + pad)
         if not in_entry_zone:
             safe_entry = zone_mid
@@ -472,14 +471,14 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     is_enter_now = (bull_mss or bear_mss) and in_entry_zone
     setup_state = "ENTRY NOW" if is_enter_now else "NEAR ENTRY"
 
-    max_poc_stretch = 0.0050 if style == "Scalp" else 0.0120
+    max_poc_stretch = 0.0135 if style == "Scalp" else 0.0250
     if direction == "LONG" and safe_entry > poc * (1.0 + max_poc_stretch):
         return None
     if direction == "SHORT" and safe_entry < poc * (1.0 - max_poc_stretch):
         return None
 
     confluences = [setup_state, f"{htf1} Trend Aligned", "Liq Sweep"]
-    score = 75 if is_enter_now else 70
+    score = 75 if is_enter_now else 71
 
     if bull_mss or bear_mss:
         confluences.append("IDM+MSS")
@@ -506,7 +505,7 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         if bull_eng:
             confluences.append(f"{htf2} Untested Engulf")
             score += 5
-        if abs(safe_entry - poc) / safe_entry <= 0.0030:
+        if abs(safe_entry - poc) / safe_entry <= 0.0045:
             confluences.append("POC Zone")
             score += 4
         if sweep_low <= prev_htf1_lo:
@@ -516,7 +515,7 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         if bear_eng:
             confluences.append(f"{htf2} Untested Engulf")
             score += 5
-        if abs(safe_entry - poc) / safe_entry <= 0.0030:
+        if abs(safe_entry - poc) / safe_entry <= 0.0045:
             confluences.append("POC Zone")
             score += 4
         if sweep_high >= prev_htf1_hi:
@@ -551,8 +550,8 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         near_target = max(htf2_near_hi, prev_htf1_hi)
         major_target = max(htf2_major_hi, prev_htf1_hi)
         opposing_tp = major_target if score >= 85 else near_target
-        if opposing_tp <= safe_entry * (1.0 + (sl_pct * 1.8) / 100.0):
-            opposing_tp = safe_entry * (1.0 + (sl_pct * (2.4 if score >= 85 else 1.9)) / 100.0)
+        if opposing_tp <= safe_entry * (1.0 + (sl_pct * 1.65) / 100.0):
+            opposing_tp = safe_entry * (1.0 + (sl_pct * (2.3 if score >= 85 else 1.85)) / 100.0)
         tp_pct = ((opposing_tp - safe_entry) / safe_entry) * 100.0
     else:
         struct_ceil = max(sweep_high, zone_high) if zone_high else sweep_high
@@ -571,12 +570,12 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         near_target = min(htf2_near_lo, prev_htf1_lo)
         major_target = min(htf2_major_lo, prev_htf1_lo)
         opposing_tp = major_target if score >= 85 else near_target
-        if opposing_tp >= safe_entry * (1.0 - (sl_pct * 1.8) / 100.0):
-            opposing_tp = safe_entry * (1.0 - (sl_pct * (2.4 if score >= 85 else 1.9)) / 100.0)
+        if opposing_tp >= safe_entry * (1.0 - (sl_pct * 1.65) / 100.0):
+            opposing_tp = safe_entry * (1.0 - (sl_pct * (2.3 if score >= 85 else 1.85)) / 100.0)
         tp_pct = ((safe_entry - opposing_tp) / safe_entry) * 100.0
 
     rr = round(tp_pct / max(sl_pct, 1e-6), 2)
-    if rr < 1.8:
+    if rr < 1.65:
         return None
 
     return {
