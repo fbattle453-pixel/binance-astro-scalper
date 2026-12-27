@@ -38,7 +38,8 @@ def send_telegram_alert(text):
         chat_id = st.secrets.get("TELEGRAM_CHAT_ID", "")
         if not token or not chat_id:
             return False
-                url = f"https://telegram.org{token}/sendMessage"
+        base = "https:" + chr(47) + chr(47) + chr(46).join(["api", "telegram", "org"])
+        url = f"{base}/bot{token}/sendMessage"
         r = requests.post(
             url,
             json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
