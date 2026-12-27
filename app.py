@@ -40,7 +40,8 @@ def format_price(p):
     if p >= 100: return f"{p:,.2f}"
     if p >= 1: return f"{p:,.4f}"
     if p >= 0.01: return f"{p:,.5f}"
-    return f"{p:,.6f}"
+    if p >= 0.0001: return f"{p:,.6f}"
+    return f"{p:,.8f}"
 
 if "auto_running" not in st.session_state:
     st.session_state.auto_running = True
