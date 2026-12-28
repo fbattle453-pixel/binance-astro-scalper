@@ -14,11 +14,10 @@ st.set_page_config(
 st.markdown("""
 <style>
     .block-container { padding-top: 1.0rem; padding-bottom: 1.5rem; }
-        .metric-box { background: #141923; border: 1px solid #263042; border-radius: 10px; padding: 12px 14px; text-align: center; color: #f8fafc !important; }
+    .metric-box { background: #141923; border: 1px solid #263042; border-radius: 10px; padding: 12px 14px; text-align: center; color: #f8fafc !important; }
     .metric-box small { color: #94a3b8 !important; font-size: 13px; }
     .metric-box b { color: #ffffff !important; font-size: 16px; }
     .session-banner { padding: 10px 14px; border-radius: 8px; font-weight: 600; margin-bottom: 12px; color: #ffffff !important; }
-
 </style>
 """, unsafe_allow_html=True)
 
@@ -48,8 +47,6 @@ def send_telegram_alert(text):
         return r.status_code == 200
     except Exception:
         return False
-
-# Always start STOPPED on fresh page load or refresh
 if "auto_running" not in st.session_state:
     st.session_state.auto_running = False
 if "scan_gen" not in st.session_state:
@@ -122,14 +119,13 @@ if st.session_state.auto_running:
     if safe_window_on and not timing["in_safe_window"]:
         st.warning("Safe Timing Window Filter is ON: paused outside safe PKT hours or during :58–:04 rollover (turn toggle OFF in sidebar for 24/7 scanning).")
     else:
-        tf_desc = "1H / 15m / 5m" if smc_style == "Scalp" else "1D / 4H / 15m"
-        spin_msg = f"Scanning wide Crypto Futures{' + Gold/Forex' if include_metals_fx else ''} via TradingView ({tf_desc}: Sweep + IDM/MSS + Breaker/FVG + POC + AMD)..."
+        tf_desc = "4H / 1H / 15m / 5m" if smc_style == "Scalp" else "1D / 4H / 1H / 15m"
+        spin_msg = f"Scanning wide Crypto Futures{' + Gold/Forex' if include_metals_fx else ''} via TradingView ({tf_desc}: Premium/Discount POC + Fresh Sweep + IDM/MSS + Breaker/FVG)..."
         with st.spinner(spin_msg):
             signals, scanned_n, amd_stat = run_smc_scan(
                 style=smc_style, include_metals_fx=include_metals_fx, max_workers=8
             )
 
-        # Only commit results & send Telegram if user did NOT press Stop during the scan
         if st.session_state.auto_running and st.session_state.scan_gen == active_gen:
             st.session_state.last_scan_time = timing["pkt_time"]
             st.session_state.last_amd_status = amd_stat
@@ -150,7 +146,7 @@ if st.session_state.auto_running:
                         if alert_key not in st.session_state.alerted_keys:
                             st.session_state.alerted_keys.add(alert_key)
                             live_p = row.get("Live_Px", row["Entry"])
-                            entry_lbl = "Entry Zone (Active Now)" if row["State"] == "ENTRY NOW" else f"Safe Limit Entry (Live: {format_price(live_p)})"
+                            entry_lbl = "Entry Zone (Active Now)" if row["State"] == "ENTRY NOW" else f"Trigger / Limit Entry (Live: {format_price(live_p)})"
                             msg = (
                                 f"<b>#{rank} [{row['State']}] SMC {row['Style'].upper()} {row['Side']} — {row['Symbol']}</b>\n"
                                 f"Score: <b>{row['Score']}</b> ({row['Tier']}) | R:R <b>1:{row['RR']}</b>\n"
@@ -163,7 +159,6 @@ if st.session_state.auto_running:
                             send_telegram_alert(msg)
             else:
                 st.session_state.saved_df = pd.DataFrame()
-
 m1, m2, m3, m4 = st.columns(4)
 m1.markdown(f'<div class="metric-box"><small>Last Scan</small><br><b>{st.session_state.last_scan_time}</b></div>', unsafe_allow_html=True)
 m2.markdown(f'<div class="metric-box"><small>Markets Audited</small><br><b>{st.session_state.scanned_count}</b></div>', unsafe_allow_html=True)
@@ -190,7 +185,7 @@ if not df_show.empty:
         est_sl_usd = round(pos_size * (r["SL_Pct"] / 100.0), 2)
         side_color = "#10b981" if r["Side"] == "LONG" else "#ef4444"
         live_p = r.get("Live_Px", r["Entry"])
-        entry_caption = "Entry Zone (Active Now)" if r["State"] == "ENTRY NOW" else f"Safe Limit Entry (Live: {format_price(live_p)})"
+        entry_caption = "Entry Zone (Active Now)" if r["State"] == "ENTRY NOW" else f"Trigger / Limit Entry (Live: {format_price(live_p)})"
         with cols[idx]:
             st.markdown(f"""
             <div style="background:#141923; border:1px solid {side_color}; border-radius:10px; padding:14px;">
