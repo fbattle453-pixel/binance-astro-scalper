@@ -480,7 +480,7 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         elif zones["fvg"]:
             zone_low, zone_high = zones["fvg"]
 
-    safe_entry = px
+        safe_entry = px
     in_entry_zone = True
     if zone_low is not None and zone_high is not None and zone_high >= zone_low:
         zone_mid = (zone_low + zone_high) / 2.0
@@ -490,6 +490,8 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
             safe_entry = zone_mid
 
     is_enter_now = (bull_mss or bear_mss) and in_entry_zone
+    if not is_enter_now and in_entry_zone:
+        safe_entry = idm_hi if direction == "LONG" else idm_lo
     setup_state = "ENTRY NOW" if is_enter_now else "NEAR ENTRY"
 
     max_poc_stretch = 0.0110 if style == "Scalp" else 0.0220
