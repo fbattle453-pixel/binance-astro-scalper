@@ -326,7 +326,7 @@ def get_amd_phase_pkt():
         return "ASIA-ACCUM"
     if (12.0 <= hr < 14.5) or (17.5 <= hr < 20.25):
         return "Sweep-Window"
-    if (14.5 <= hr < 17.5) or (20.25 <= hr <= 23.5):
+    if (14.5 <= hr < 17.5) or (20.25 <= hr < 22.25):
         return "DISTRIBUTION"
     return "NY-LATE"
 
@@ -376,20 +376,22 @@ def get_btc_market_regime():
     if chg_pct <= -0.85 and cur < ema20:
         return "BEARISH", round(chg_pct, 2)
     return "NEUTRAL", round(chg_pct, 2)
+
 def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     ex, tv_sym, disp, base = item
     time.sleep(0.02)
 
     if style == "Scalp":
-        htf1, htf2, ltf = "1H", "15m", "5m"
+        htf0, htf1, htf2, ltf = "4H", "1H", "15m", "5m"
     else:
-        htf1, htf2, ltf = "1D", "4H", "15m"
+        htf0, htf1, htf2, ltf = "1D", "4H", "1H", "15m"
 
+    df_htf0, _ = fetch_smc_candles(ex, tv_sym, base, htf0, 80)
     df_htf1, src = fetch_smc_candles(ex, tv_sym, base, htf1, 110)
     df_htf2, _ = fetch_smc_candles(ex, tv_sym, base, htf2, 100)
     df_ltf, _ = fetch_smc_candles(ex, tv_sym, base, ltf, 110)
 
-    if len(df_htf1) < 55 or len(df_htf2) < 40 or len(df_ltf) < 45:
+    if len(df_htf0) < 50 or len(df_htf1) < 55 or len(df_htf2) < 40 or len(df_ltf) < 45:
         return None
 
     px = float(df_ltf["close"].iloc[-1])
@@ -397,13 +399,21 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     if px <= 0:
         return None
 
+    # 1. 4H Macro Bias & Overhead Ceiling Check
+    htf0_ema50 = float(df_htf0["close"].ewm(span=50, adjust=False).mean().iloc[-1])
+    htf0_major_hi = float(df_htf0["high"].iloc[-30:-1].max())
+    htf0_major_lo = float(df_htf0["low"].iloc[-30:-1].min())
+    htf0_bull_ok = (px >= htf0_ema50 * 0.996) and ((htf0_major_hi - px) / px >= 0.0065)
+    htf0_bear_ok = (px <= htf0_ema50 * 1.004) and ((px - htf0_major_lo) / px >= 0.0065)
+
+    # 2. 1H Trend Alignment
     htf_close = df_htf1["close"]
     ema20 = float(htf_close.ewm(span=20, adjust=False).mean().iloc[-1])
     ema50 = float(htf_close.ewm(span=50, adjust=False).mean().iloc[-1])
     ema90 = float(htf_close.ewm(span=90, adjust=False).mean().iloc[-1])
 
-    htf_bull_trend = (px > ema90) and (ema20 >= ema50 * 0.999)
-    htf_bear_trend = (px < ema90) and (ema20 <= ema50 * 1.001)
+    htf_bull_trend = htf0_bull_ok and (px > ema90) and (ema20 >= ema50 * 0.999)
+    htf_bear_trend = htf0_bear_ok and (px < ema90) and (ema20 <= ema50 * 1.001)
 
     prev_htf1_hi = float(df_htf1["high"].iloc[-2])
     prev_htf1_lo = float(df_htf1["low"].iloc[-2])
@@ -412,23 +422,27 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     htf2_major_hi = float(df_htf2["high"].iloc[-45:-2].max())
     htf2_major_lo = float(df_htf2["low"].iloc[-45:-2].min())
 
-    sweep_low = float(df_ltf["low"].iloc[-24:].min())
-    sweep_high = float(df_ltf["high"].iloc[-24:].max())
-    prior_pool_lo = float(df_ltf["low"].iloc[-60:-24].min())
-    prior_pool_hi = float(df_ltf["high"].iloc[-60:-24].max())
+    # 3. Fresh Sweep (<= 10 LTF bars) + Anti-Chase Cap
+    sweep_low = float(df_ltf["low"].iloc[-10:].min())
+    sweep_high = float(df_ltf["high"].iloc[-10:].max())
+    prior_pool_lo = float(df_ltf["low"].iloc[-45:-10].min())
+    prior_pool_hi = float(df_ltf["high"].iloc[-45:-10].max())
 
-    bull_sweep = (sweep_low <= prior_pool_lo or sweep_low <= htf2_near_lo or sweep_low <= prev_htf1_lo) and (px > prior_pool_lo)
-    bear_sweep = (sweep_high >= prior_pool_hi or sweep_high >= htf2_near_hi or sweep_high >= prev_htf1_hi) and (px < prior_pool_hi)
+    max_chase = 0.0075 if style == "Scalp" else 0.0150
+    not_chased_long = ((px - sweep_low) / max(sweep_low, 1e-9)) <= max_chase
+    not_chased_short = ((sweep_high - px) / max(px, 1e-9)) <= max_chase
 
-    idm_hi = float(df_ltf["high"].iloc[-16:-3].max())
-    idm_lo = float(df_ltf["low"].iloc[-16:-3].min())
+    bull_sweep = (sweep_low <= prior_pool_lo or sweep_low <= htf2_near_lo or sweep_low <= prev_htf1_lo) and (px > prior_pool_lo) and not_chased_long
+    bear_sweep = (sweep_high >= prior_pool_hi or sweep_high >= htf2_near_hi or sweep_high >= prev_htf1_hi) and (px < prior_pool_hi) and not_chased_short
+    idm_hi = float(df_ltf["high"].iloc[-14:-3].max())
+    idm_lo = float(df_ltf["low"].iloc[-14:-3].min())
     bull_mss = bull_sweep and (closed_ltf > idm_hi) and (px > idm_hi)
     bear_mss = bear_sweep and (closed_ltf < idm_lo) and (px < idm_lo)
 
     last_o, last_c = float(df_ltf["open"].iloc[-1]), float(df_ltf["close"].iloc[-1])
     prev_o, prev_c = float(df_ltf["open"].iloc[-2]), float(df_ltf["close"].iloc[-2])
-    bull_near = bull_sweep and (not bull_mss) and (last_c > last_o or prev_c > prev_o) and (px >= idm_hi * 0.992)
-    bear_near = bear_sweep and (not bear_mss) and (last_c < last_o or prev_c < prev_o) and (px <= idm_lo * 1.008)
+    bull_near = bull_sweep and (not bull_mss) and (last_c > last_o or prev_c > prev_o) and (px >= idm_hi * 0.993)
+    bear_near = bear_sweep and (not bear_mss) and (last_c < last_o or prev_c < prev_o) and (px <= idm_lo * 1.007)
 
     want_long = (bull_mss or bull_near) and htf_bull_trend
     want_short = (bear_mss or bear_near) and htf_bear_trend
@@ -478,14 +492,14 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     is_enter_now = (bull_mss or bear_mss) and in_entry_zone
     setup_state = "ENTRY NOW" if is_enter_now else "NEAR ENTRY"
 
-    max_poc_stretch = 0.0135 if style == "Scalp" else 0.0250
+    max_poc_stretch = 0.0110 if style == "Scalp" else 0.0220
     if direction == "LONG" and safe_entry > poc * (1.0 + max_poc_stretch):
         return None
     if direction == "SHORT" and safe_entry < poc * (1.0 - max_poc_stretch):
         return None
 
-    confluences = [setup_state, f"{htf1} Trend Aligned", "Liq Sweep"]
-    score = 75 if is_enter_now else 71
+    confluences = [setup_state, f"{htf0}+{htf1} Aligned", "Fresh Sweep"]
+    score = 74 if is_enter_now else 70
 
     if bull_mss or bear_mss:
         confluences.append("IDM+MSS")
@@ -512,7 +526,7 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         if bull_eng:
             confluences.append(f"{htf2} Untested Engulf")
             score += 5
-        if abs(safe_entry - poc) / safe_entry <= 0.0045:
+        if abs(safe_entry - poc) / safe_entry <= 0.0040:
             confluences.append("POC Zone")
             score += 4
         if sweep_low <= prev_htf1_lo:
@@ -522,7 +536,7 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         if bear_eng:
             confluences.append(f"{htf2} Untested Engulf")
             score += 5
-        if abs(safe_entry - poc) / safe_entry <= 0.0045:
+        if abs(safe_entry - poc) / safe_entry <= 0.0040:
             confluences.append("POC Zone")
             score += 4
         if sweep_high >= prev_htf1_hi:
@@ -532,11 +546,16 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
     if amd_phase in ("Sweep-Window", "DISTRIBUTION"):
         confluences.append(f"AMD:{amd_phase}")
         score += 3
+    elif amd_phase == "NY-LATE" and style == "Scalp":
+        confluences.append("Late-Session Penalty")
+        score -= 10
 
     if (direction == "LONG" and ema9_21_bull) or (direction == "SHORT" and ema9_21_bear):
         confluences.append(f"{ltf} EMA9>21" if direction == "LONG" else f"{ltf} EMA9<21")
         score += 4
 
+    if score < 70:
+        return None
     score = min(score, 98)
     tier = "SAFE" if score >= 82 else "MODERATE"
 
@@ -608,6 +627,7 @@ def evaluate_smc_symbol(item, style="Scalp", btc_regime="NEUTRAL"):
         "Confluence": " + ".join(confluences),
         "Source": src,
     }
+
 def run_smc_scan(style="Scalp", include_metals_fx=True, max_workers=10):
     pkt = pytz.timezone("Asia/Karachi")
     now_pkt = datetime.now(pkt)
